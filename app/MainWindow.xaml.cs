@@ -3935,46 +3935,15 @@ namespace MeuGestorVODs
 
         private void PlaySelectedInVlc_Click(object sender, RoutedEventArgs e)
         {
+            // The existing row context menu intentionally opens only that row,
+            // while the new bottom action opens all visible marked items.
             var entry = ResolveCurrentEntry();
-            if (entry == null)
+            if (entry == null || !FilteredEntries.Contains(entry))
             {
-                System.Windows.MessageBox.Show("Selecione um conteudo para reproduzir.", "Informacao", MessageBoxButton.OK, MessageBoxImage.Information);
+                PlayVlcEntries(Array.Empty<M3UEntry>());
                 return;
             }
-
-            if (string.IsNullOrWhiteSpace(entry.Url))
-            {
-                System.Windows.MessageBox.Show("O conteudo selecionado nao possui URL valida.", "Erro", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            var vlcPath = FindVlcPath();
-            if (string.IsNullOrWhiteSpace(vlcPath))
-            {
-                System.Windows.MessageBox.Show(
-                    "VLC nao encontrado. Instale o VLC para usar esta opcao.",
-                    "VLC nao encontrado",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-                StatusMessage = "VLC nao encontrado no sistema";
-                return;
-            }
-
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = vlcPath,
-                    Arguments = $"\"{entry.Url}\"",
-                    UseShellExecute = true
-                });
-                StatusMessage = $"Reproduzindo no VLC: {entry.Name}";
-            }
-            catch (Exception ex)
-            {
-                System.Windows.MessageBox.Show($"Falha ao abrir VLC: {ex.Message}", "Erro", MessageBoxButton.OK, MessageBoxImage.Error);
-                StatusMessage = "Erro ao abrir VLC";
-            }
+            PlayVlcEntries(new[] { new M3UEntry { Url = entry.Url, IsSelected = true } });
         }
 
         private M3UEntry? ResolveCurrentEntry()
