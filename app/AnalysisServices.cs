@@ -33,20 +33,31 @@ public sealed class StreamCheckItemResult
 public class StreamCheckService : IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly ConcurrentDictionary<string, HostGate> _hosts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan MinRequestInterval = TimeSpan.FromSeconds(1);
+
+    private sealed class HostGate
+    {
+        internal readonly SemaphoreSlim Mutex = new(1, 1);
+        internal DateTimeOffset NextRequestAt;
+        internal DateTimeOffset PauseUntil;
+        internal ItemStatus PauseStatus;
+        internal string PauseReason = string.Empty;
+    }
+
+    private readonly record struct ProbeReply(HttpStatusCode Code, double LatencyMs,
+        DateTimeOffset? RetryAfter);
 
     public StreamCheckService()
     {
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            MaxConnectionsPerServer = 10,
+            MaxConnectionsPerServer = 1,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5)
         };
 
-        _httpClient = new HttpClient(handler)
-        {
-            Timeout = Timeout.InfiniteTimeSpan
-        };
+        _httpClient = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         _httpClient.DefaultRequestHeaders.Add("User-Agent", "MeuGestorVODs-StreamChecker/1.0");
     }
 
@@ -56,171 +67,169 @@ public class StreamCheckService : IDisposable
         Func<StreamCheckItemResult, Task> onResult,
         CancellationToken cancellationToken)
     {
-        var parallelism = Math.Max(4, options.MaxParallelism);
+        // Parallelize distinct hosts, never individual links on the same host.
+        // A 429 defers the rest of that host in this run; unrelated hosts continue.
+        var groups = entries.GroupBy(e => TryGetHost(UrlProbeSanitizer.Sanitize(e.Url)),
+            StringComparer.OrdinalIgnoreCase);
         var parallelOptions = new ParallelOptions
         {
-            MaxDegreeOfParallelism = parallelism,
+            MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelism),
             CancellationToken = cancellationToken
         };
 
-        await Parallel.ForEachAsync(entries, parallelOptions, async (entry, token) =>
+        await Parallel.ForEachAsync(groups, parallelOptions, async (group, token) =>
         {
-            var result = await CheckOneAsync(entry, options, token);
-            await onResult(result);
-        });
-    }
-
-    private async Task<StreamCheckItemResult> CheckOneAsync(M3UEntry entry, StreamCheckOptions options, CancellationToken cancellationToken)
-    {
-        var probeUrl = UrlProbeSanitizer.Sanitize(entry.Url);
-        var normalized = DuplicateDetectionService.NormalizeUrl(probeUrl);
-        var host = TryGetHost(probeUrl);
-        var retries = Math.Max(0, options.RetryCount);
-        var timeoutSeconds = Math.Max(2, options.TimeoutSeconds);
-        var delayMs = Math.Max(0, options.RetryDelayMilliseconds);
-
-        if (string.IsNullOrWhiteSpace(probeUrl))
-        {
-            return BuildResult(entry, normalized, host, false, 0, "URL invalida para verificacao");
-        }
-
-        if (!UrlProbeSanitizer.TryGetHttpProbeUri(probeUrl, out _, out _))
-        {
-            return BuildResult(entry, normalized, host, false, 0, "Protocolo nao suportado pelo checker");
-        }
-
-        StreamCheckItemResult? lastFailure = null;
-
-        for (var attempt = 0; attempt <= retries; attempt++)
-        {
-            var sw = Stopwatch.StartNew();
-
-            try
+            StreamCheckItemResult? deferred = null;
+            foreach (var entry in group)
             {
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-                var requestToken = timeoutCts.Token;
-
-                using var head = new HttpRequestMessage(HttpMethod.Head, probeUrl);
-                using var headResponse = await _httpClient.SendAsync(head, HttpCompletionOption.ResponseHeadersRead, requestToken);
-                sw.Stop();
-
-                if ((int)headResponse.StatusCode < 400)
+                token.ThrowIfCancellationRequested();
+                StreamCheckItemResult result;
+                if (deferred != null)
                 {
-                    return BuildResult(entry, normalized, host, true, sw.Elapsed.TotalMilliseconds, $"HEAD {(int)headResponse.StatusCode}");
-                }
-
-                if (ShouldFallbackToGet(probeUrl, headResponse.StatusCode))
-                {
-                    var getResult = await TryRangeGetProbeAsync(probeUrl, requestToken);
-                    if (getResult.Ok)
-                    {
-                        return BuildResult(entry, normalized, host, true, getResult.LatencyMs, $"GET {(int)getResult.StatusCode}");
-                    }
-
-                    lastFailure = BuildResult(entry, normalized, host, false, getResult.LatencyMs, $"GET {(int)getResult.StatusCode}");
+                    var url = UrlProbeSanitizer.Sanitize(entry.Url);
+                    result = BuildResult(entry, DuplicateDetectionService.NormalizeUrl(url), group.Key,
+                        deferred.Status, 0, "ADIADO sem requisicao: " + deferred.Details);
                 }
                 else
                 {
-                    lastFailure = BuildResult(entry, normalized, host, false, sw.Elapsed.TotalMilliseconds, $"HEAD {(int)headResponse.StatusCode}");
+                    result = await CheckOneAsync(entry, options, token);
+                    if (result.Status == ItemStatus.RateLimited ||
+                        (result.Status == ItemStatus.Retest && result.Details.Contains("pausa do servidor", StringComparison.Ordinal)))
+                        deferred = result;
                 }
+                await onResult(result);
             }
-            catch (OperationCanceledException)
+        });
+    }
+
+    private async Task<StreamCheckItemResult> CheckOneAsync(M3UEntry entry, StreamCheckOptions options, CancellationToken token)
+    {
+        var url = UrlProbeSanitizer.Sanitize(entry.Url);
+        var normalized = DuplicateDetectionService.NormalizeUrl(url);
+        var host = TryGetHost(url);
+        if (!UrlProbeSanitizer.TryGetHttpProbeUri(url, out _, out _))
+            return BuildResult(entry, normalized, host, ItemStatus.Retest, 0, "URL ou protocolo nao suportado");
+
+        var gate = _hosts.GetOrAdd(host, _ => new HostGate());
+        await gate.Mutex.WaitAsync(token);
+        try
+        {
+            if (gate.PauseUntil > DateTimeOffset.UtcNow)
+                return BuildResult(entry, normalized, host, gate.PauseStatus, 0,
+                    "ADIADO sem requisicao: " + gate.PauseReason);
+            for (int attempt = 0; ; attempt++)
             {
-                sw.Stop();
-                if (cancellationToken.IsCancellationRequested)
+                try
                 {
-                    throw;
+                    var head = await ProbeAsync(url, HttpMethod.Head, gate, options, token);
+                    if (MustPause(head))
+                        return Paused(entry, normalized, host, "HEAD", head, gate);
+                    if (IsSuccess(head.Code))
+                        return BuildResult(entry, normalized, host, ItemStatus.Ok, head.LatencyMs, $"HEAD {(int)head.Code}");
+                    if (ShouldFallbackToGet(head.Code))
+                    {
+                        var get = await ProbeAsync(url, HttpMethod.Get, gate, options, token);
+                        if (MustPause(get))
+                            return Paused(entry, normalized, host, "GET", get, gate);
+                        return BuildResult(entry, normalized, host, Classify(get.Code), get.LatencyMs, $"GET {(int)get.Code}");
+                    }
+                    return BuildResult(entry, normalized, host, Classify(head.Code), head.LatencyMs, $"HEAD {(int)head.Code}");
                 }
-
-                lastFailure = BuildResult(entry, normalized, host, false, sw.Elapsed.TotalMilliseconds, "Timeout");
-            }
-            catch (Exception ex)
-            {
-                sw.Stop();
-                lastFailure = BuildResult(entry, normalized, host, false, sw.Elapsed.TotalMilliseconds, ex.Message);
-            }
-
-            if (attempt < retries && delayMs > 0)
-            {
-                await Task.Delay(delayMs * (attempt + 1), cancellationToken);
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    if (attempt >= Math.Max(0, options.RetryCount))
+                        return BuildResult(entry, normalized, host, ItemStatus.Retest, 0, "Timeout");
+                }
+                catch (HttpRequestException ex)
+                {
+                    if (attempt >= Math.Max(0, options.RetryCount))
+                        return BuildResult(entry, normalized, host, ItemStatus.Retest, 0, "Falha HTTP: " + ex.HttpRequestError);
+                }
+                if (options.RetryDelayMilliseconds > 0)
+                    await Task.Delay(options.RetryDelayMilliseconds, token);
             }
         }
-
-        return lastFailure ?? BuildResult(entry, normalized, host, false, 0, "Falha desconhecida");
+        finally { gate.Mutex.Release(); }
     }
 
-    private async Task<(bool Ok, HttpStatusCode StatusCode, double LatencyMs)> TryRangeGetProbeAsync(string url, CancellationToken requestToken)
+    private async Task<ProbeReply> ProbeAsync(string url, HttpMethod method, HostGate gate,
+        StreamCheckOptions options, CancellationToken token)
     {
+        var wait = gate.NextRequestAt - DateTimeOffset.UtcNow;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait, token);
+        gate.NextRequestAt = DateTimeOffset.UtcNow + MinRequestInterval;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(2, options.TimeoutSeconds)));
+        using var request = new HttpRequestMessage(method, url);
+        if (method == HttpMethod.Get)
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 4095);
         var sw = Stopwatch.StartNew();
-
-        using var get = new HttpRequestMessage(HttpMethod.Get, url);
-        get.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 4096);
-        using var getResponse = await _httpClient.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, requestToken);
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         sw.Stop();
-
-        if (getResponse.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        DateTimeOffset? retry = response.Headers.RetryAfter?.Date;
+        if (response.Headers.RetryAfter?.Delta is TimeSpan delta)
         {
-            return (true, getResponse.StatusCode, sw.Elapsed.TotalMilliseconds);
+            try { retry = DateTimeOffset.UtcNow + delta; }
+            catch (ArgumentOutOfRangeException) { retry = DateTimeOffset.MaxValue; }
         }
-
-        return ((int)getResponse.StatusCode < 400, getResponse.StatusCode, sw.Elapsed.TotalMilliseconds);
+        return new ProbeReply(response.StatusCode, sw.Elapsed.TotalMilliseconds, retry);
     }
 
-    private static bool ShouldFallbackToGet(string url, HttpStatusCode headStatus)
+    private static bool MustPause(ProbeReply reply) =>
+        reply.Code is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable;
+
+    private StreamCheckItemResult Paused(M3UEntry entry, string normalized, string host, string method,
+        ProbeReply reply, HostGate gate)
     {
-        if (headStatus == HttpStatusCode.MethodNotAllowed || headStatus == HttpStatusCode.NotImplemented)
-        {
-            return true;
-        }
-
-        if (headStatus == HttpStatusCode.Forbidden || headStatus == HttpStatusCode.NotFound ||
-            headStatus == HttpStatusCode.TooManyRequests || (int)headStatus >= 500)
-        {
-            return true;
-        }
-
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            var path = uri.AbsolutePath.ToLowerInvariant();
-            if (path.EndsWith(".m3u8") || path.EndsWith(".ts") || path.EndsWith(".mpd"))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        var status = reply.Code == HttpStatusCode.TooManyRequests ? ItemStatus.RateLimited : ItemStatus.Retest;
+        var now = DateTimeOffset.UtcNow;
+        var minimum = now.AddMinutes(1);
+        // If no Retry-After is given, choose a conservative five-minute cooldown.
+        var until = reply.RetryAfter ?? now.AddMinutes(5);
+        if (until < minimum) until = minimum;
+        var details = $"{method} {(int)reply.Code}; pausa do servidor ate {until:O}";
+        gate.PauseUntil = until;
+        gate.PauseStatus = status;
+        gate.PauseReason = details;
+        return BuildResult(entry, normalized, host, status, reply.LatencyMs, details);
     }
 
-    private static StreamCheckItemResult BuildResult(M3UEntry entry, string normalized, string host, bool ok, double latencyMs, string details)
+    private static bool IsSuccess(HttpStatusCode code) => (int)code >= 200 && (int)code < 300;
+
+    private static ItemStatus Classify(HttpStatusCode code)
     {
-        return new StreamCheckItemResult
+        if (IsSuccess(code)) return ItemStatus.Ok;
+        return code switch
         {
-            Entry = entry,
-            NormalizedUrl = normalized,
-            ServerHost = host,
-            Status = ok ? ItemStatus.Ok : ItemStatus.Error,
-            IsOnline = ok,
-            ResponseTimeMs = latencyMs,
-            Details = details,
-            CheckedAt = DateTime.Now
+            HttpStatusCode.NotFound or HttpStatusCode.Gone => ItemStatus.Error,
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => ItemStatus.Restricted,
+            HttpStatusCode.TooManyRequests => ItemStatus.RateLimited,
+            _ => ItemStatus.Retest
         };
     }
 
-    private static string TryGetHost(string url)
-    {
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            return uri.Host;
-        }
+    // Confirm a HEAD 404 with a bounded GET, and support servers that reject HEAD.
+    // Never send a follow-up request to bypass 401/403/429 or a temporary 5xx.
+    private static bool ShouldFallbackToGet(HttpStatusCode status) =>
+        status is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented or HttpStatusCode.NotFound;
 
-        return "desconhecido";
-    }
-
-    public void Dispose()
+    private static StreamCheckItemResult BuildResult(M3UEntry entry, string normalized, string host,
+        ItemStatus status, double latencyMs, string details) => new()
     {
-        _httpClient.Dispose();
-    }
+        Entry = entry,
+        NormalizedUrl = normalized,
+        ServerHost = host,
+        Status = status,
+        IsOnline = status == ItemStatus.Ok,
+        ResponseTimeMs = latencyMs,
+        Details = details,
+        CheckedAt = DateTime.Now
+    };
+
+    private static string TryGetHost(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : "desconhecido";
+
+    public void Dispose() => _httpClient.Dispose();
 }
 
 public class DuplicateDetectionService
@@ -294,7 +303,7 @@ public class ServerScoreService
     public List<ServerScoreResult> Calculate(IReadOnlyList<M3UEntry> entries)
     {
         var result = entries
-            .Where(e => !string.IsNullOrWhiteSpace(e.ServerHost) && !string.Equals(e.ServerHost, "desconhecido", StringComparison.OrdinalIgnoreCase))
+            .Where(e => (e.CheckStatus == ItemStatus.Ok || e.CheckStatus == ItemStatus.Error) && !string.IsNullOrWhiteSpace(e.ServerHost) && !string.Equals(e.ServerHost, "desconhecido", StringComparison.OrdinalIgnoreCase))
             .GroupBy(e => e.ServerHost, StringComparer.OrdinalIgnoreCase)
             .Select(group =>
             {
