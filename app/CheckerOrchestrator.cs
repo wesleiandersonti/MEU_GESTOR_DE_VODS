@@ -62,6 +62,7 @@ internal sealed class CheckerOrchestrator
         var onlineCount = 0;
         var offlineCount = 0;
         var logs = new ConcurrentQueue<StreamCheckLogEntry>();
+        var scoreEntries = new ConcurrentQueue<M3UEntry>();
 
         await _streamCheckService.AnalyzeAsync(
             entries,
@@ -72,7 +73,7 @@ internal sealed class CheckerOrchestrator
                 {
                     Interlocked.Increment(ref onlineCount);
                 }
-                else
+                else if (result.Status == ItemStatus.Error)
                 {
                     Interlocked.Increment(ref offlineCount);
                 }
@@ -84,12 +85,20 @@ internal sealed class CheckerOrchestrator
                     Volatile.Read(ref offlineCount),
                     duplicateCount);
 
+                scoreEntries.Enqueue(new M3UEntry { ServerHost = result.ServerHost, CheckStatus = result.Status, ResponseTimeMs = result.ResponseTimeMs });
                 logs.Enqueue(new StreamCheckLogEntry
                 {
                     Url = result.Entry.Url,
                     NormalizedUrl = result.NormalizedUrl,
                     ServerHost = result.ServerHost,
-                    Status = result.IsOnline ? "ONLINE" : "OFFLINE",
+                    Status = result.Status switch
+                    {
+                        ItemStatus.Ok => "ONLINE",
+                        ItemStatus.Error => "OFFLINE",
+                        ItemStatus.RateLimited => "RATE_LIMITED",
+                        ItemStatus.Restricted => "RESTRICTED",
+                        _ => "RETEST"
+                    },
                     ResponseTimeMs = result.ResponseTimeMs,
                     IsDuplicate = result.Entry.IsDuplicate,
                     CheckedAt = result.CheckedAt,
@@ -109,7 +118,7 @@ internal sealed class CheckerOrchestrator
             OfflineCount = Volatile.Read(ref offlineCount),
             DuplicateCount = duplicateCount,
             Logs = logs.ToList(),
-            ServerScores = _serverScoreService.Calculate(entries).ToList()
+            ServerScores = _serverScoreService.Calculate(scoreEntries.ToList()).ToList()
         };
     }
 }
