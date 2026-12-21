@@ -106,3 +106,5 @@ directHls.ManualMediaKind = null;
 Check(M3UMediaClassifier.Classify(directHls) == M3UMediaKind.Unknown, "restore automatic unknown HLS");
 Check(directHls.Url == original && directHls.CheckStatus == ItemStatus.Ok,
       "classification does not change source URL or checker status");
+
+await RateLimitRegression.VerifyAsync();
