@@ -25,10 +25,32 @@ jobs:
         run: dotnet build app/MeuGestorVODs.csproj -c Release
       - name: Build portable Windows candidate
         shell: pwsh
-        run: dotnet publish app/MeuGestorVODs.csproj -c Release -r win-x64 --self-contained -o "$env:RUNNER_TEMP/mgv-candidate"
+        run: |
+          dotnet publish app/MeuGestorVODs.csproj -c Release -r win-x64 --self-contained -o app/output
+          if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
+          $manifest = Get-Content app/update.json -Raw | ConvertFrom-Json
+          Set-Content app/output/version.txt -Value ("v" + $manifest.version) -Encoding utf8
+          $manifest.notes | Set-Content app/output/release-notes.txt -Encoding utf8
       - name: Upload candidate for manual Windows testing
         uses: actions/upload-artifact@v4
         with:
           name: MeuGestorVODs-Windows-Candidate
-          path: ${{ runner.temp }}/mgv-candidate/
+          path: app/output/
+          retention-days: 7
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build installer without releasing it
+        shell: pwsh
+        run: |
+          $manifest = Get-Content app/update.json -Raw | ConvertFrom-Json
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=v$($manifest.version)" "app/installer/MeuGestorVODs.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          $installer = "app/installer-output/MeuGestorVODs-Setup-v$($manifest.version).exe"
+          if (!(Test-Path $installer)) { throw "Installer missing" }
+          (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash | Set-Content "$installer.sha256" -Encoding ascii
+      - name: Upload installer for manual Windows testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeuGestorVODs-Installer-Candidate
+          path: app/installer-output/*
           retention-days: 7
