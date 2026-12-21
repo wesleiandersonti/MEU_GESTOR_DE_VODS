@@ -158,6 +158,12 @@ public class M3UEntry : INotifyPropertyChanged
         _ => "-"
     };
 
+    public string MediaKindText => M3UMediaClassifier.Classify(this) switch
+    {
+        M3UMediaKind.Live => "LIVE",
+        M3UMediaKind.Vod => "VOD",
+        _ => "Não classificado"
+    };
     public string GroupDisplay => $"{Category} | {SubCategory}";
     public string GroupKey => $"{Category}|{SubCategory}";
 
@@ -188,85 +194,125 @@ public static class M3UParser
     public static List<M3UEntry> Parse(string content)
     {
         var entries = new List<M3UEntry>();
+        if (IsHtmlDocument(content) || IsHlsManifest(content)) return entries;
         var lines = content.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
         var fallbackIndex = 1;
+        string? pending = null;
+        string? extGroup = null;
 
-        for (int i = 0; i < lines.Length; i++)
+        foreach (var raw in lines)
         {
-            var line = lines[i].Trim();
-
-            if (string.IsNullOrWhiteSpace(line) ||
-                line.Equals("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+            var line = raw.Trim().TrimStart('\uFEFF').Trim();
+            if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
             {
+                pending = line;
+                extGroup = null;
+                continue;
+            }
+            if (line.StartsWith("#EXTGRP:", StringComparison.OrdinalIgnoreCase) && pending != null)
+            {
+                extGroup = line.Substring(8).Trim();
+                continue;
+            }
+            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                continue;
+            if (!LooksLikeStreamUrl(line))
+            {
+                pending = null;
+                extGroup = null;
                 continue;
             }
 
-            if (!line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!line.StartsWith("#", StringComparison.Ordinal) &&
-                    LooksLikeStreamUrl(line))
-                {
-                    entries.Add(new M3UEntry
-                    {
-                        Url = line,
-                        Id = Guid.NewGuid().ToString("N")[..8],
-                        TvgId = string.Empty,
-                        Name = $"Stream {fallbackIndex++}",
-                        GroupTitle = "Sem Categoria | Geral",
-                        Category = "Sem Categoria",
-                        SubCategory = "Geral",
-                        LogoUrl = string.Empty
-                    });
-                }
-
-                continue;
-            }
-
-            if (i + 1 >= lines.Length)
-            {
-                continue;
-            }
-
-            var nextLine = lines[i + 1].Trim();
-            if (string.IsNullOrWhiteSpace(nextLine) || nextLine.StartsWith("#", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var rawGroupTitle = ExtractAttribute(line, "group-title") ?? string.Empty;
-            var (category, subCategory, groupDisplay) = ParseGroupTitle(rawGroupTitle);
+            var rawGroup = pending == null ? string.Empty : ExtractAttribute(pending, "group-title");
+            if (string.IsNullOrWhiteSpace(rawGroup)) rawGroup = extGroup ?? string.Empty;
+            var (category, subCategory, groupDisplay) = ParseGroupTitle(rawGroup);
+            var tvgId = pending == null ? string.Empty : ExtractAttribute(pending, "tvg-id") ?? string.Empty;
+            var name = pending == null ? null : ExtractAttribute(pending, "tvg-name");
+            if (string.IsNullOrWhiteSpace(name) && pending != null) name = ExtractName(pending);
+            if (string.IsNullOrWhiteSpace(name)) name = $"Stream {fallbackIndex++}";
 
             entries.Add(new M3UEntry
             {
-                Url = nextLine,
-                Id = ExtractAttribute(line, "tvg-id") ?? Guid.NewGuid().ToString("N")[..8],
-                TvgId = ExtractAttribute(line, "tvg-id") ?? string.Empty,
-                Name = ExtractAttribute(line, "tvg-name") ?? ExtractName(line) ?? "Unknown",
+                Url = line,
+                Id = string.IsNullOrWhiteSpace(tvgId) ? Guid.NewGuid().ToString("N")[..8] : tvgId,
+                TvgId = tvgId,
+                Name = name,
                 GroupTitle = groupDisplay,
                 Category = category,
                 SubCategory = subCategory,
-                LogoUrl = ExtractAttribute(line, "tvg-logo") ?? string.Empty
+                LogoUrl = pending == null ? string.Empty : ExtractAttribute(pending, "tvg-logo") ?? string.Empty
             });
+            pending = null;
+            extGroup = null;
+        }
+        return entries;
+    }
 
-            i++;
+    public static bool IsHtmlDocument(string content)
+    {
+        var start = content.TrimStart('\uFEFF', ' ', '\r', '\n', '\t');
+        return Regex.IsMatch(start, @"^(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)", RegexOptions.IgnoreCase);
+    }
+
+    private static bool IsHlsManifest(string content)
+    {
+        return content.TrimStart('\uFEFF', ' ', '\r', '\n', '\t').StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase) &&
+            Regex.IsMatch(content, @"(?im)^\s*#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|TARGETDURATION|MEDIA-SEQUENCE|PLAYLIST-TYPE|ENDLIST)(?:[:\s]|$)");
+    }
+
+    public static List<M3UEntry> ParseRemote(string content, Uri? source, string? originalUrl = null)
+    {
+        if (IsHtmlDocument(content))
+            throw new InvalidDataException("A URL retornou uma pagina HTML. Informe uma playlist M3U direta.");
+
+        // An HLS manifest describes one stream, not a catalog of individual segments.
+        // Keep the original address and do not infer LIVE/VOD from a .m3u8 extension.
+        if (IsHlsManifest(content))
+        {
+            string? address = originalUrl ?? source?.OriginalString;
+            if (address == null || !Uri.TryCreate(address, UriKind.Absolute, out var manifest) ||
+                manifest.Scheme is not ("http" or "https"))
+                throw new InvalidDataException("Informe a URL original do manifesto HLS.");
+            return new List<M3UEntry> { new()
+            {
+                Id = Guid.NewGuid().ToString("N")[..8], Name = "Stream HLS", Url = address,
+                Category = "Sem Categoria", SubCategory = "Geral", GroupTitle = "Sem Categoria | Geral"
+            } };
         }
 
+        var entries = Parse(content);
+        if (entries.Count == 0)
+            throw new InvalidDataException("A resposta nao contem links M3U validos. A lista atual foi preservada.");
+
+        if (source != null && source.Scheme == "https" &&
+            string.Equals(source.Host, "iptv-org.github.io", StringComparison.OrdinalIgnoreCase) &&
+            source.AbsolutePath.StartsWith("/iptv/", StringComparison.OrdinalIgnoreCase) &&
+            source.AbsolutePath.EndsWith(".m3u", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var entry in entries)
+            {
+                if (string.Equals(entry.Category, "Canais", StringComparison.OrdinalIgnoreCase)) continue;
+                var original = entry.Category;
+                if (!string.Equals(entry.SubCategory, "Geral", StringComparison.OrdinalIgnoreCase))
+                    original += " | " + entry.SubCategory;
+                entry.Category = "Canais";
+                entry.SubCategory = original;
+                entry.GroupTitle = "Canais | " + original;
+            }
+        }
         return entries;
     }
 
     private static bool LooksLikeStreamUrl(string value)
     {
-        if (string.IsNullOrWhiteSpace(value))
-        {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
             return false;
-        }
 
-        var trimmed = value.Trim();
-        return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("udp://", StringComparison.OrdinalIgnoreCase);
+        return uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+               uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+               uri.Scheme.Equals("rtmp", StringComparison.OrdinalIgnoreCase) ||
+               uri.Scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase) ||
+               uri.Scheme.Equals("udp", StringComparison.OrdinalIgnoreCase);
     }
 
     private static (string category, string subCategory, string groupDisplay) ParseGroupTitle(string rawGroupTitle)
@@ -304,13 +350,60 @@ public static class M3UParser
 
     private static string? ExtractName(string line)
     {
-        var lastComma = line.LastIndexOf(',');
-        if (lastComma >= 0 && lastComma < line.Length - 1)
+        bool quoted = false;
+        for (var i = 0; i < line.Length; i++)
         {
-            return line[(lastComma + 1)..].Trim();
+            if (line[i] == '"') quoted = !quoted;
+            else if (line[i] == ',' && !quoted && i + 1 < line.Length)
+                return line[(i + 1)..].Trim();
+        }
+        return null;
+    }
+}
+
+public enum M3UMediaKind { Unknown, Live, Vod }
+
+public static class M3UMediaClassifier
+{
+    private static readonly HashSet<string> LiveLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Canais", "24 Horas", "Ao Vivo", "Live", "Live TV", "TV ao vivo", "Channels"
+    };
+    private static readonly HashSet<string> VodLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "VOD", "Filmes", "Movies", "Movie", "Series", "Séries", "Novelas", "TV Shows"
+    };
+
+    public static M3UMediaKind Classify(M3UEntry entry)
+    {
+        bool live = false, vod = false;
+        foreach (var part in (entry.Category + "|" + entry.SubCategory).Split('|', '>'))
+        {
+            var label = part.Trim();
+            live |= LiveLabels.Contains(label);
+            vod |= VodLabels.Contains(label);
         }
 
-        return null;
+        // The canonical category set by a trusted live catalog is explicit.
+        if (string.Equals(entry.Category, "Canais", StringComparison.OrdinalIgnoreCase))
+            return M3UMediaKind.Live;
+
+        if (Uri.TryCreate(entry.Url, UriKind.Absolute, out var uri))
+        {
+            foreach (var segment in uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Take(1))
+            {
+                live |= segment.Equals("live", StringComparison.OrdinalIgnoreCase) ||
+                        segment.Equals("channel", StringComparison.OrdinalIgnoreCase) ||
+                        segment.Equals("channels", StringComparison.OrdinalIgnoreCase);
+                vod |= segment.Equals("movie", StringComparison.OrdinalIgnoreCase) ||
+                       segment.Equals("movies", StringComparison.OrdinalIgnoreCase) ||
+                       segment.Equals("series", StringComparison.OrdinalIgnoreCase) ||
+                       segment.Equals("vod", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        if (live == vod) return M3UMediaKind.Unknown;
+        return live ? M3UMediaKind.Live : M3UMediaKind.Vod;
     }
 }
 
@@ -326,11 +419,16 @@ public class M3UService : IDisposable
 
     public async Task<List<M3UEntry>> LoadFromUrlAsync(string url)
     {
-        var response = await _httpClient.GetAsync(url);
+        using var response = await _httpClient.GetAsync(url);
         response.EnsureSuccessStatusCode();
 
         var content = await response.Content.ReadAsStringAsync();
-        return M3UParser.Parse(content);
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase) &&
+            !content.TrimStart('\uFEFF', ' ', '\r', '\n', '\t').StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("A URL retornou uma pagina HTML. Informe uma playlist M3U direta.");
+
+        return M3UParser.ParseRemote(content, response.RequestMessage?.RequestUri, url);
     }
 
     public List<M3UEntry> ParseFromString(string content)

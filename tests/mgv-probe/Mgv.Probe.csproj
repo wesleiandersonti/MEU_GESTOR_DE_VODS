@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <Compile Include="../../app/Services.cs" Link="Services.cs" />
+    <Compile Include="../../app/UrlProbeSanitizer.cs" Link="UrlProbeSanitizer.cs" />
+    <Compile Include="../../app/CatalogSyncProtocol.cs" Link="CatalogSyncProtocol.cs" />
+    <Compile Include="../../app/CatalogSyncClient.cs" Link="CatalogSyncClient.cs" />
+    <Compile Include="../../app/CatalogConnectionSettings.cs" Link="CatalogConnectionSettings.cs" />
+    <Compile Include="../../app/OfflineRemovalPolicy.cs" Link="OfflineRemovalPolicy.cs" />
+  </ItemGroup>
+</Project>
