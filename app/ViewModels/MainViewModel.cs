@@ -48,6 +48,9 @@ namespace MeuGestorVODs.ViewModels
             "Todos",
             "ONLINE",
             "OFFLINE",
+            "LIMITADO",
+            "RESTRITO",
+            "RETESTAR",
             "Duplicados"
         };
 
