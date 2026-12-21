@@ -1,9 +1,9 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
-using Microsoft.Win32;
 
 namespace MeuGestorVODs;
 
@@ -11,9 +11,13 @@ public partial class MainWindow
 {
     private string? _vlcPlaybackExecutable;
 
-    private void PlaySelectedInVlc_Click(object sender, RoutedEventArgs e)
+    private void PlayMarkedInVlc_Click(object sender, RoutedEventArgs e)
     {
-        var selected = FilteredEntries.Where(item => item.IsSelected).ToList();
+        PlayVlcEntries(FilteredEntries.Where(item => item.IsSelected).ToList());
+    }
+
+    private void PlayVlcEntries(IReadOnlyList<M3UEntry> selected)
+    {
         if (selected.Count == 0)
         {
             System.Windows.MessageBox.Show(this, "Marque pelo menos um item da lista para reproduzir.",
