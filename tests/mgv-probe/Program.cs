@@ -137,10 +137,37 @@ firstFilm.CheckStatus = ItemStatus.RateLimited;
 Check(PlanEntry(firstFilm).Total == 0, "automatic VOD does not approve limited link");
 Check(Kind(ParseOne("630 tvg-type=\"movie\" group-title=\"Horror\"", "https://example.invalid/film.m3u8")) == M3UMediaKind.Vod,
     "explicit movie type classifies a VOD HLS stream");
+// A genre is not the media type: Movies can contain linear TV channels.
+var movieChannel = ParseOne("-1 group-title=\"Movies\"", "https://example.invalid/stream.m3u8");
+Check(Kind(movieChannel) == M3UMediaKind.Unknown, "Movies genre alone cannot classify a channel as VOD");
+Check(Kind(ParseOne("-1 group-title=\"Series\"", "https://example.invalid/stream.m3u8")) == M3UMediaKind.Unknown,
+    "Series genre alone cannot classify a channel as VOD");
+Check(Kind(ParseOne("650 group-title=\"Movies\"", "https://example.invalid/film.mp4")) == M3UMediaKind.Vod,
+    "finite direct movie file with Movie genre remains VOD");
+var parseLocalMode = typeof(M3UParser).GetMethod("Parse", new[] { typeof(string), typeof(bool) });
+Check(parseLocalMode != null, "explicit LIVE list import mode available");
+List<M3UEntry> ConfirmedLiveList(string playlist) =>
+    (List<M3UEntry>)parseLocalMode!.Invoke(null, new object[] { playlist, true })!;
+var broadcastGenres = new[] { "Entertainment", "Movies", "General", "Comedy", "Animation", "News",
+    "Cooking", "Education", "Undefined", "Kids", "Sports", "Movies", "Series" };
+var localChannels = "#EXTM3U\n" + string.Join("\n", Enumerable.Range(0,36).Select(i =>
+    $"#EXTINF:-1 group-title=\"{broadcastGenres[i % broadcastGenres.Length]}\",Fixture channel {i}\nhttps://example.invalid/ch{i}/stream.m3u8"));
+var confirmed = ConfirmedLiveList(localChannels);
+Check(confirmed.Count == 36 && confirmed.All(e => Kind(e) == M3UMediaKind.Live && e.Category == "Canais"),
+    "36 local entries become LIVE when the owner explicitly declares an all-channel list");
+Check(confirmed[1].SubCategory == "Movies" && confirmed[1].Url == "https://example.invalid/ch1/stream.m3u8",
+    "LIVE import retains original genre and original link");
+Check(Kind(new M3UEntry { Category = confirmed[1].Category, SubCategory = confirmed[1].SubCategory,
+    Url = confirmed[1].Url }) == M3UMediaKind.Live, "confirmed LIVE survives legacy persisted fields");
+Check(PlanEntry(confirmed[1]).Total == 0, "confirmed LIVE does not bypass checker");
+var conflictingMode = ConfirmedLiveList("#EXTM3U\n#EXTINF:-1 tvg-type=\"movie\" group-title=\"Movies\",Conflict\nhttps://example.invalid/movie/u/p/1.mp4").Single();
+Check(Kind(conflictingMode) == M3UMediaKind.Unknown, "all-LIVE mode preserves explicit VOD conflicts for manual review");
+var filmInLiveList = ConfirmedLiveList("#EXTM3U\n#EXTINF:630 group-title=\"Horror\",Fixture film\nhttps://archive.org/download/test/film.mp4").Single();
+Check(Kind(filmInLiveList) == M3UMediaKind.Unknown, "all-LIVE mode does not misclassify a finite direct VOD");
 var episode = ParseOne("1200 tvg-type=\"series\" group-title=\"Series: Fixture\"", "https://example.invalid/episode.m3u8");
-Check(Kind(episode) == M3UMediaKind.Vod && episode.Category == "Séries", "explicit series becomes VOD with series grouping");
-Check(Kind(ParseOne("-1 group-title=\"Movies: Noir\"", "https://example.invalid/film.m3u8")) == M3UMediaKind.Vod,
-    "explicit Movies colon category recognized");
+Check(Kind(episode) == M3UMediaKind.Vod && episode.Category == "VOD" && episode.SubCategory.StartsWith("Séries"), "explicit series becomes VOD with series grouping");
+Check(Kind(ParseOne("-1 group-title=\"Movies: Noir\"", "https://example.invalid/film.m3u8")) == M3UMediaKind.Unknown,
+    "Movies colon genre alone is not evidence of VOD");
 Check(Kind(ParseOne("120.5 group-title=\"Comedy\"", "https://example.invalid/clip.webm?token=fixture")) == M3UMediaKind.Vod,
     "finite duration, recognized genre and direct video classify VOD");
 Check(Kind(ParseOne("-1 group-title=\"Comedy\"", "https://example.invalid/clip.mp4")) == M3UMediaKind.Unknown,
@@ -208,7 +235,7 @@ var vlcUnmarked = new M3UEntry { IsSelected = false, Url = "https://example.inva
 var vlcPlan = BuildVlc(new[] { vlcPending, vlcUnmarked, vlcOnline, vlcPending });
 Check(vlcPlan.FileName == fixtureVlc && !vlcPlan.UseShellExecute && vlcPlan.Arguments.Length == 0,
     "VLC uses absolute executable and individual process arguments, not a shell");
-Check(vlcPlan.ArgumentList.SequenceEqual(new[] { "--no-one-instance", "--no-qt-recentplay", vlcPending.Url, vlcOnline.Url }),
+Check(vlcPlan.ArgumentList.SequenceEqual(new[] { "--no-one-instance", "--qt-recentplay-filter=.*", vlcPending.Url, vlcOnline.Url }),
     "VLC receives marked URLs in order, exactly once, including pending links");
 Check(vlcPending.CheckStatus == ItemStatus.Retest && vlcOnline.CheckStatus == ItemStatus.Ok && vlcPending.LastCheckedAt == null,
     "VLC playback preparation does not change checker state");
