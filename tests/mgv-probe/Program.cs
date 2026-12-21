@@ -117,8 +117,9 @@ var genres = new[] { "Horror", "Adventure", "Mystery", "Animation", "Horror", "H
     "Sci-Fi", "Horror", "Adventure", "Horror", "Horror", "Horror", "Horror", "Comedy",
     "Comedy", "Comedy", "Comedy", "Comedy", "Adventure", "Noir", "Drama", "Comedy",
     "Horror", "Comedy", "Adventure", "Comedy", "Comedy", "Adventure", "Drama" };
+var durations = new[] { 5753, 5320, 4343, 966, 4483, 4979, 5128, 3919, 3753, 4041, 4268, 3582, 4751, 1483, 1221, 1169, 1166, 1147, 4085, 5014, 7371, 1390, 6388, 1210, 4337, 1008, 358, 4241, 4381 };
 var sampleCatalog = "#EXTM3U\n" + string.Join("\n", genres.Select((g,i) =>
-    $"#EXTINF:{5753+i} group-title=\"{g}\",Fixture film {i}\nhttps://archive.org/download/mgv-fixture-{i}/movie.mp4"));
+    $"#EXTINF:{durations[i]} group-title=\"{g}\",Fixture film {i}\nhttps://archive.org/download/mgv-fixture-{i}/movie.mp4"));
 var importedFilms = M3UParser.Parse(sampleCatalog);
 Check(importedFilms.Count == 29 && importedFilms.All(e => Kind(e) == M3UMediaKind.Vod),
     "29 finite Archive film entries auto classified VOD");
@@ -166,4 +167,21 @@ Check(Kind(sourceLive) == M3UMediaKind.Live, "trusted IPTV-org movie channels re
 firstFilm.ManualMediaKind = M3UMediaKind.Unknown;
 Check(Kind(firstFilm) == M3UMediaKind.Unknown, "manual UNKNOWN remains authoritative");
 
+var conflict = ParseOne("120 tvg-type=\"movie\" group-title=\"Canais\"", "https://example.invalid/live/u/p/1.ts");
+Check(Kind(conflict) == M3UMediaKind.Unknown &&
+      Kind(new M3UEntry { Url = conflict.Url, Category = conflict.Category, SubCategory = conflict.SubCategory }) == M3UMediaKind.Unknown,
+    "explicit conflict stays unknown after SQLite-style reload");
+Check(Kind(ParseOne("-1 not-tvg-type=\"movie\"", "https://example.invalid/playlist.m3u8")) == M3UMediaKind.Unknown,
+    "lookalike attribute does not establish media type");
+var fakeTitle = M3UParser.Parse("#EXTM3U\n#EXTINF:-1,Fixture tvg-type=\"movie\"\nhttps://example.invalid/playlist.m3u8").Single();
+Check(Kind(fakeTitle) == M3UMediaKind.Unknown, "title text does not establish media type");
+var quotedGroup = ParseOne("120 group-title=\"Horror, Comedy\" tvg-type=\"movie\"", "https://example.invalid/playlist.m3u8");
+Check(Kind(quotedGroup) == M3UMediaKind.Vod && quotedGroup.SubCategory == "Horror, Comedy", "quoted comma preserves metadata and genre");
+Check(Kind(ParseOne("0 group-title=\"Horror\"", "https://archive.org/download/item/file.mp4")) == M3UMediaKind.Unknown,
+    "zero duration does not establish finite VOD");
+Check(Kind(ParseOne("200 group-title=\"General\"", "https://archive.org/download/item/file.mp4")) == M3UMediaKind.Vod,
+    "finite direct Archive video has corroborating source evidence");
+var archivedReload = M3UParser.Parse("#EXTM3U\n#EXTINF:-1 group-title=\"VOD | Horror\",Fixture\n" + firstFilm.Url).Single();
+Check(Kind(archivedReload) == M3UMediaKind.Vod && archivedReload.SubCategory == "Horror",
+    "legacy M3U export/reimport preserves type and genre");
 await RateLimitRegression.VerifyAsync();
