@@ -1,0 +1,116 @@
+name: Publish approved v1.0.78
+on:
+  push:
+    branches: ['publish/v1.0.78']
+    paths: ['.github/workflows/publish-v1-0-78.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-mgv-v1-0-78
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'wesleiandersonti/MEU_GESTOR_DE_VODS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: wesleiandersonti/MEU_GESTOR_DE_VODS
+      APPROVED: 3968bd3e5f832a992f2708a148f1fcc5904eb2b6
+      RUN_ID: '50864669188'
+      TAG: v1.0.78
+      PORTABLE_SHA: 13202ca1876b530f449c41093473cad7d110a0c374e2cb1b48bb92447c65494b
+      INSTALLER_ARCHIVE_SHA: 23688be27d9708cfa8af493e531eb7698f0e863c6101467322f64e0317d80da3
+    steps:
+      - name: Verify approved run and download its exact artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p release-assets
+          cd release-assets
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" |
+            jq -e --arg approved "$APPROVED" '.status == "completed" and .conclusion == "success" and .head_sha == $approved' >/dev/null
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.0.77
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$TAG" existing-tags.txt; then echo 'Release already exists; stopping.'; exit 1; fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > existing-ref.json 2> ref-error.txt; then
+            echo 'Tag already exists; stopping.'; exit 1
+          fi
+          grep -q 'HTTP 404' ref-error.txt
+          download() {
+            local id="$1" name="$2" expected="$3" target="$4"
+            gh api "repos/$GH_REPO/actions/artifacts/$id" |
+              jq -e --arg name "$name" --arg digest "sha256:$expected" --arg approved "$APPROVED" --argjson run "$RUN_ID"                 '.name == $name and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $approved' >/dev/null
+            curl --fail --silent --show-error --location --retry 2 --max-time 300               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json'               "https://api.github.com/repos/$GH_REPO/actions/artifacts/$id/zip" -o "$target"
+            printf '%s  %s\n' "$expected" "$target" | sha256sum -c -
+          }
+          download 17465507781 MeuGestorVODs-Windows-Candidate "$PORTABLE_SHA" MeuGestorVODs-v1.0.78.zip
+          download 17464204419 MeuGestorVODs-Installer-Candidate "$INSTALLER_ARCHIVE_SHA" installer-candidate.zip
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile
+          portable = pathlib.Path("MeuGestorVODs-v1.0.78.zip")
+          with zipfile.ZipFile(portable) as z:
+              for f in z.infolist():
+                  p = pathlib.PurePosixPath(f.filename)
+                  assert not p.is_absolute() and ".." not in p.parts and "\\" not in f.filename, "Unsafe ZIP entry"
+              assert z.testzip() is None
+              assert "MeuGestorVODs.exe" in z.namelist()
+              assert z.open("MeuGestorVODs.exe").read(2) == b"MZ"
+              assert z.read("version.txt").decode("utf-8-sig").strip() == "v1.0.78"
+          exe = "MeuGestorVODs-Setup-v1.0.78.exe"
+          with zipfile.ZipFile("installer-candidate.zip") as z:
+              assert sorted(z.namelist()) == sorted([exe, exe + ".sha256"]), "Unexpected installer archive contents"
+              assert z.testzip() is None
+              expected = z.read(exe + ".sha256").decode("utf-8-sig").strip().lower()
+              with z.open(exe) as src, open(exe, "wb") as dst:
+                  import shutil
+                  shutil.copyfileobj(src, dst)
+          with open(exe, "rb") as f:
+              assert f.read(2) == b"MZ"
+          actual = hashlib.file_digest(open(exe, "rb"), "sha256").hexdigest()
+          assert actual == expected, "Installer checksum mismatch"
+          with open("SHA256SUMS.txt", "w") as f:
+              f.write(f"{actual}  {exe}\n")
+              f.write(f"{hashlib.file_digest(open(portable, 'rb'), 'sha256').hexdigest()}  {portable.name}\n")
+          print("Verified installer SHA-256:", actual)
+          PY
+      - name: Create tag and verified draft release
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$APPROVED" |
+            jq -e --arg approved "$APPROVED" '.object.sha == $approved' >/dev/null
+          gh release create "$TAG"             MeuGestorVODs-Setup-v1.0.78.exe MeuGestorVODs-v1.0.78.zip SHA256SUMS.txt             --repo "$GH_REPO" --verify-tag --draft --title 'Meu Gestor de VODs v1.0.78 — CentralHub'             --notes 'Integração HTTPS configurável com CentralHub, classificação LIVE/VOD, remoção de links OFFLINE, envio em lotes e correções no M3U/HLS. A compilação Windows, os testes sintéticos e o instalador foram aprovados. A instalação real no Windows do proprietário ainda deve ser validada. Faça backup dos dados locais antes da atualização.'
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")" > draft.json
+          jq -e --arg tag "$TAG" '.draft == true and .tag_name == $tag and .prerelease == false' draft.json >/dev/null
+          release_id="$(jq -r .id draft.json)"
+          gh api "repos/$GH_REPO/releases/$release_id/assets" > draft-assets.json
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          files = ["MeuGestorVODs-Setup-v1.0.78.exe", "MeuGestorVODs-v1.0.78.zip", "SHA256SUMS.txt"]
+          assets = json.load(open("draft-assets.json"))
+          assert sorted(x["name"] for x in assets) == sorted(files)
+          for asset in assets:
+              path = Path(asset["name"])
+              with path.open("rb") as f:
+                  digest = hashlib.file_digest(f, "sha256").hexdigest()
+              assert asset["state"] == "uploaded" and asset["size"] == path.stat().st_size
+              assert asset["digest"] == "sha256:" + digest, "Release asset digest mismatch"
+              print("Verified draft asset:", path.name, digest)
+          PY
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$APPROVED"
+      - name: Publish only after every asset matches
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false --latest
+          gh api "repos/$GH_REPO/releases/latest" > published.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false and (.assets | length) == 3' published.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$APPROVED"
+          gh api "repos/$GH_REPO/releases/latest" --jq '.assets[] | [.name,.digest] | @tsv'
+          echo 'Release published. Update main manifests separately after verifying installer digest.'
