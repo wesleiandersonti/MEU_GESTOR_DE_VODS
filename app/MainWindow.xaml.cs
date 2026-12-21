@@ -166,8 +166,8 @@ namespace MeuGestorVODs
             DataContext = this;
             _m3uService = new M3UService();
             _downloadService = new DownloadService();
-            _linkHealthService = new LinkHealthService();
             _streamCheckService = new StreamCheckService();
+            _linkHealthService = new LinkHealthService(_streamCheckService);
             _serverScoreService = new ServerScoreService();
             _duplicateDetectionService = new DuplicateDetectionService();
             _checkerOrchestrator = new CheckerOrchestrator(_streamCheckService, _duplicateDetectionService, _serverScoreService);
@@ -566,6 +566,7 @@ namespace MeuGestorVODs
                 var movedToArchive = 0;
                 var recovered = 0;
                 var retryFailed = 0;
+                var pending = 0;
 
                 var onlineUrls = await _databaseService.M3uUrls.GetOnlineAsync();
                 foreach (var item in onlineUrls)
@@ -579,6 +580,7 @@ namespace MeuGestorVODs
                         continue;
                     }
 
+                    if (!check.IsConfirmedOffline) { pending++; continue; }
                     await _databaseService.M3uUrls.UpdateStatusAsync(item.Url, false, item.EntryCount);
                     await _databaseService.M3uUrls.EnsureOfflineArchivedAsync(item.Url, item.Name, check.Details, now);
                     movedToArchive++;
@@ -597,18 +599,20 @@ namespace MeuGestorVODs
                         continue;
                     }
 
+                    if (!check.IsConfirmedOffline) { pending++; continue; }
                     await _databaseService.M3uUrls.UpdateStatusAsync(archived.Url, false);
                     await _databaseService.M3uUrls.RegisterOfflineRetryFailureAsync(archived.Url, check.Details, now);
                     retryFailed++;
                 }
 
-                var removed = await _databaseService.M3uUrls.DeleteExpiredOfflineUrlsAsync(now);
+                // Older archive entries may contain false 429 negatives. Do not permanently
+                // delete anything until a separate migration/revalidation is approved.
                 var archiveCount = (await _databaseService.M3uUrls.GetOfflineArchiveAsync()).Count;
 
                 await LoadM3UUrlHistory();
 
                 StatusMessage =
-                    $"Verificação {source}: online testadas {checkedOnline}, movidas {movedToArchive}, recuperadas {recovered}, retestes falhos {retryFailed}, excluídas após 2 dias {removed}, arquivo offline {archiveCount}";
+                    $"Verificação {source}: online testadas {checkedOnline}, movidas {movedToArchive}, recuperadas {recovered}, retestes OFFLINE {retryFailed}, inconclusivas preservadas {pending}, exclusão automática suspensa, arquivo offline {archiveCount}";
             }
             catch (Exception ex)
             {
@@ -791,7 +795,10 @@ namespace MeuGestorVODs
             filtered = SelectedAnalysisFilter switch
             {
                 "ONLINE" => filtered.Where(x => x.CheckStatus == ItemStatus.Ok),
-                "OFFLINE" => filtered.Where(x => x.CheckStatus == ItemStatus.Error),
+                "OFFLINE" => filtered.Where(x => x.CheckStatus == ItemStatus.Error && x.LastCheckedAt.HasValue),
+                "LIMITADO" => filtered.Where(x => x.CheckStatus == ItemStatus.RateLimited),
+                "RESTRITO" => filtered.Where(x => x.CheckStatus == ItemStatus.Restricted),
+                "RETESTAR" => filtered.Where(x => x.CheckStatus == ItemStatus.Retest),
                 "Duplicados" => filtered.Where(x => x.IsDuplicate),
                 _ => filtered
             };
@@ -4824,7 +4831,7 @@ namespace MeuGestorVODs
 
             AnalysisProgressValue = 0;
             AnalysisProgressText = "Pronto para analisar";
-            AnalysisSummaryText = "Analisados: 0 | ONLINE: 0 | OFFLINE: 0 | Duplicados: 0";
+            AnalysisSummaryText = "Processados: 0 | ONLINE: 0 | OFFLINE: 0 | Pendentes: 0 | Duplicados: 0";
             ServerScores.Clear();
         }
 
@@ -4890,7 +4897,7 @@ namespace MeuGestorVODs
 
                     AnalysisProgressValue = total == 0 ? 0 : checkedSnapshot * 100.0 / total;
                     AnalysisProgressText = $"Analisando {checkedSnapshot} de {total} links...";
-                    AnalysisSummaryText = $"Analisados: {checkedSnapshot} | ONLINE: {onlineSnapshot} | OFFLINE: {offlineSnapshot} | Duplicados: {duplicateSnapshot}";
+                    AnalysisSummaryText = $"Processados: {checkedSnapshot} | ONLINE: {onlineSnapshot} | OFFLINE: {offlineSnapshot} | Pendentes: {Math.Max(0, checkedSnapshot-onlineSnapshot-offlineSnapshot)} | Duplicados: {duplicateSnapshot}";
                 };
 
                 uiTimer.Start();
@@ -4968,12 +4975,14 @@ namespace MeuGestorVODs
                 }
 
                 AnalysisProgressValue = 100;
-                AnalysisProgressText = $"Análise concluída: {runResult.CheckedCount} de {runResult.TotalCount}";
-                AnalysisSummaryText = $"Analisados: {runResult.CheckedCount} | ONLINE: {runResult.OnlineCount} | OFFLINE: {runResult.OfflineCount} | Duplicados: {runResult.DuplicateCount}";
+                AnalysisProgressText = $"Processamento concluído: {runResult.CheckedCount} de {runResult.TotalCount}";
+                AnalysisSummaryText = $"Processados: {runResult.CheckedCount} | ONLINE: {runResult.OnlineCount} | OFFLINE: {runResult.OfflineCount} | Pendentes: {runResult.CheckedCount-runResult.OnlineCount-runResult.OfflineCount} | Duplicados: {runResult.DuplicateCount}";
 
                 ApplyFilter();
                 EntriesList.Items.Refresh();
-                StatusMessage = "IPTV Checker concluído com sucesso.";
+                StatusMessage = runResult.CheckedCount > runResult.OnlineCount + runResult.OfflineCount
+                    ? "IPTV Checker concluído com pendências. Confira LIMITADO, RESTRITO e RETESTAR."
+                    : "IPTV Checker concluído com sucesso.";
                 DiagnosticsLogger.Info(
                     "Checker",
                     $"[{correlationId}] Concluido. Checked={runResult.CheckedCount} Online={runResult.OnlineCount} Offline={runResult.OfflineCount} Duplicados={runResult.DuplicateCount}");
