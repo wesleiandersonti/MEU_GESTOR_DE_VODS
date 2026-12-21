@@ -48,6 +48,31 @@ internal static class RateLimitRegression
             Require(item.reported_status == "NOT_CHECKED" && CatalogSyncProtocol.PrepareMany(new[]{item}).Total == 0,
                 "limited classified item cannot be sent to CentralHub");
         }
+        using (var fixture = new Loopback(_ => 429))
+        using (var service = new StreamCheckService())
+        using (var maintenance = new LinkHealthService(service))
+        {
+            var first = await maintenance.CheckAsync(fixture.Url + "scheduled.webm");
+            Require(!first.IsOnline && !first.IsConfirmedOffline && first.Status == ItemStatus.RateLimited,
+                "scheduled monitor cannot archive a 429 as offline");
+            var manual = await Run(service, fixture, 3);
+            Require(manual.All(x => x.Status == ItemStatus.RateLimited) && fixture.Requests == 1,
+                "scheduled and manual checker share cooldown");
+        }
+        using (var fixture = new Loopback(_ => 200))
+        using (var service = new StreamCheckService())
+        {
+            var results = await Run(service, fixture, 3);
+            Require(results.All(x => x.IsOnline) && fixture.Requests == 3,
+                "HTTP 200 remains ONLINE when host does not impose a limit");
+        }
+        var scores = new ServerScoreService().Calculate(new[] {
+            new M3UEntry { ServerHost = "fixture.invalid", CheckStatus = ItemStatus.Ok, ResponseTimeMs = 30 },
+            new M3UEntry { ServerHost = "fixture.invalid", CheckStatus = ItemStatus.RateLimited },
+            new M3UEntry { ServerHost = "pending.invalid", CheckStatus = ItemStatus.Retest }
+        });
+        Require(scores.Count == 1 && scores[0].OnlineLinks == 1 && scores[0].OfflineLinks == 0,
+            "inconclusive records do not degrade server availability score");
         using (var fixture = new Loopback(method => method == "HEAD" ? 405 : 429))
         using (var service = new StreamCheckService())
         {
