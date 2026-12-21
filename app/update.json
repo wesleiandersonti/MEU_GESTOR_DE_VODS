@@ -6,6 +6,8 @@
     "CANDIDATA — não publicada para atualização automática.",
     "Checker: HTTP 429 limita a fila por servidor e respeita Retry-After; estados LIMITADO, RESTRITO e RETESTAR preservam links inconclusivos.",
     "Importação: classificação automática por tipo declarado, duração e evidências de VOD; gênero original preservado e ambiguidades mantidas para confirmação.",
+    "Categorias Movies/Series não identificam VOD por si só; opção de importação local Canais LIVE mediante confirmação.",
+    "Reproduzir no VLC: abre os links marcados em um player externo sem download ou envio à CentralHub.",
     "Envio mantém a exigência de ONLINE e LIVE/VOD; disponibilidade HTTP não comprova áudio/vídeo."
   ]
 }
