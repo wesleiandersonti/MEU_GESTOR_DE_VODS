@@ -17,8 +17,12 @@ internal sealed record CatalogSyncItem(string url, string name, string category,
             M3UMediaKind.Vod => "VOD",
             _ => "UNKNOWN"
         },
-        entry.LastCheckedAt == null || entry.CheckStatus == ItemStatus.Checking ? "NOT_CHECKED" :
-        entry.CheckStatus == ItemStatus.Ok ? "ONLINE" : "OFFLINE");
+        entry.LastCheckedAt == null ? "NOT_CHECKED" : entry.CheckStatus switch
+        {
+            ItemStatus.Ok => "ONLINE",
+            ItemStatus.Error => "OFFLINE",
+            _ => "NOT_CHECKED"
+        });
 }
 
 internal sealed record CatalogSyncBatch(
