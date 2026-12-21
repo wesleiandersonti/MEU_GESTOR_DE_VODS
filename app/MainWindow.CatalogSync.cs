@@ -81,14 +81,10 @@ public partial class MainWindow
                 }
                 // Snapshot is captured on the UI thread before processing in the background.
                 var marked = FilteredEntries.Where(x => x.IsSelected)
-                    .Select(x => new CatalogSyncItem(x.Url, x.Name, x.GroupTitle ?? "",
-                        M3UMediaClassifier.Classify(x) switch {
-                            M3UMediaKind.Live => "LIVE",
-                            M3UMediaKind.Vod => "VOD",
-                            _ => "UNKNOWN"
-                        },
-                        x.LastCheckedAt == null || x.CheckStatus == ItemStatus.Checking ? "NOT_CHECKED" :
-                        x.CheckStatus == ItemStatus.Ok ? "ONLINE" : "OFFLINE")).ToList();
+                    .Select(CatalogSyncItem.FromEntry).ToList();
+                int unclassifiedOnline = marked.Count(x => x.reported_status == "ONLINE" && x.kind == "UNKNOWN");
+                int offline = marked.Count(x => x.reported_status == "OFFLINE");
+                int uncheckedItems = marked.Count(x => x.reported_status == "NOT_CHECKED");
                 _catalogSending = true;
                 if (button != null) button.IsEnabled = false;
                 StatusMessage = "CentralHub: preparando lotes em memória...";
@@ -100,8 +96,14 @@ public partial class MainWindow
                 }
                 if (plan.Total == 0)
                 {
+                    StatusMessage = "CentralHub: nenhum item elegível.";
+                    string hint = unclassifiedOnline > 0
+                        ? "\n\nUse Classificar Selecionados para confirmar LIVE ou VOD nos links ONLINE sem classificação."
+                        : "";
                     System.Windows.MessageBox.Show(
-                        $"Marcados: {plan.Marked}. Excluídos: {plan.Excluded}. Inválidos: {plan.Invalid}.\nNenhum item elegível.",
+                        $"Marcados: {plan.Marked}. Excluídos: {plan.Excluded}. Inválidos: {plan.Invalid}.\n" +
+                        $"ONLINE sem classificação: {unclassifiedOnline} | OFFLINE: {offline} | Não testados: {uncheckedItems}.\n" +
+                        "Nenhum item elegível." + hint,
                         "CentralHub", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
@@ -109,6 +111,7 @@ public partial class MainWindow
                 var connection = CatalogConnectionSettings.Load();
                 if (connection == null)
                 {
+                    StatusMessage = "CentralHub: configure a conexão antes de enviar.";
                     System.Windows.MessageBox.Show("Configure a conexão em Menu > CentralHub antes de enviar.", "CentralHub",
                         MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
@@ -117,7 +120,7 @@ public partial class MainWindow
                 var consent = System.Windows.MessageBox.Show(
                     $"Enviar {plan.Total} link(s) ONLINE e classificados para {connection.Origin.GetLeftPart(UriPartial.Authority)} em {plan.Batches.Count} lote(s)?\n\n" +
                     $"LIVE: {plan.Live}   VOD: {plan.Vod}\n" +
-                    $"Reprovados, não testados ou não classificados: {plan.Excluded}\n" +
+                    $"Excluídos: {plan.Excluded} (ONLINE sem classificação: {unclassifiedOnline}; OFFLINE: {offline}; não testados: {uncheckedItems})\n" +
                     $"URLs ou metadados inválidos: {plan.Invalid}\nDuplicados exatos omitidos: {plan.Duplicates}\n\n" +
                     "Envie apenas fontes autorizadas. A VM armazenará as URLs originais criptografadas. " +
                     "O resultado do checker é informado pelo Windows; a qualificação audiovisual da VM é separada.",
