@@ -28,10 +28,10 @@ public partial class MainWindow
 
         int remaining = _allEntries.Count - removed.Count;
         int untested = _allEntries.Count(x => !removed.Contains(x) &&
-            (!x.LastCheckedAt.HasValue || x.CheckStatus == ItemStatus.Checking));
+            (!x.LastCheckedAt.HasValue || (x.CheckStatus != ItemStatus.Ok && x.CheckStatus != ItemStatus.Error)));
         var confirm = System.Windows.MessageBox.Show(
             $"Remover {removed.Count} links testados OFFLINE de toda a lista carregada, inclusive grupos ocultos?\n\n" +
-            $"Itens que permanecerão: {remaining}\nNão testados preservados: {untested}\n\n" +
+            $"Itens que permanecerão: {remaining}\nPendentes e não testados preservados: {untested}\n\n" +
             "O banco local, o histórico, a lista de origem e a CentralHub não serão apagados.",
             "Remover offline", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
         if (confirm != MessageBoxResult.Yes) return;
@@ -57,7 +57,7 @@ public partial class MainWindow
         int pending = _allEntries.Count - checkedCount;
         AnalysisProgressValue = _allEntries.Count == 0 ? 0 : checkedCount * 100.0 / _allEntries.Count;
         AnalysisProgressText = $"Lista atual: {_allEntries.Count} itens";
-        AnalysisSummaryText = $"ONLINE: {online} | OFFLINE: {offline} | Não testados: {pending}";
+        AnalysisSummaryText = $"ONLINE: {online} | OFFLINE: {offline} | Pendentes/não testados: {pending}";
         StatusMessage = $"{removed.Count} offline removidos da lista atual. Restam {_allEntries.Count} itens.";
     }
 }
