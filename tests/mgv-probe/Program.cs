@@ -107,4 +107,63 @@ Check(M3UMediaClassifier.Classify(directHls) == M3UMediaKind.Unknown, "restore a
 Check(directHls.Url == original && directHls.CheckStatus == ItemStatus.Ok,
       "classification does not change source URL or checker status");
 
+
+// Classification regression: metadata mirrors the public-domain list structure,
+// but all URLs are synthetic and no media requests are made.
+M3UEntry ParseOne(string metadata, string url) =>
+    M3UParser.Parse("#EXTM3U\n#EXTINF:" + metadata + ",Fixture\n" + url).Single();
+M3UMediaKind Kind(M3UEntry entry) => M3UMediaClassifier.Classify(entry);
+var genres = new[] { "Horror", "Adventure", "Mystery", "Animation", "Horror", "Horror",
+    "Sci-Fi", "Horror", "Adventure", "Horror", "Horror", "Horror", "Horror", "Comedy",
+    "Comedy", "Comedy", "Comedy", "Comedy", "Adventure", "Noir", "Drama", "Comedy",
+    "Horror", "Comedy", "Adventure", "Comedy", "Comedy", "Adventure", "Drama" };
+var sampleCatalog = "#EXTM3U\n" + string.Join("\n", genres.Select((g,i) =>
+    $"#EXTINF:{5753+i} group-title=\"{g}\",Fixture film {i}\nhttps://archive.org/download/mgv-fixture-{i}/movie.mp4"));
+var importedFilms = M3UParser.Parse(sampleCatalog);
+Check(importedFilms.Count == 29 && importedFilms.All(e => Kind(e) == M3UMediaKind.Vod),
+    "29 finite Archive film entries auto classified VOD");
+Check(importedFilms[0].Category == "VOD" && importedFilms[0].SubCategory == "Horror",
+    "generic VOD classification keeps original genre");
+var firstFilm = importedFilms[0];
+var storedFilm = new M3UEntry { Url = firstFilm.Url, Category = firstFilm.Category, SubCategory = firstFilm.SubCategory,
+    GroupTitle = firstFilm.GroupTitle, Name = firstFilm.Name };
+Check(Kind(storedFilm) == M3UMediaKind.Vod, "classification survives legacy SQLite category fields");
+Check(PlanEntry(firstFilm).Total == 0, "automatic VOD does not approve untested links");
+firstFilm.CheckStatus = ItemStatus.Ok;
+firstFilm.LastCheckedAt = DateTime.UtcNow;
+Check(PlanEntry(firstFilm).Vod == 1, "tested automatic VOD becomes eligible");
+firstFilm.CheckStatus = ItemStatus.RateLimited;
+Check(PlanEntry(firstFilm).Total == 0, "automatic VOD does not approve limited link");
+Check(Kind(ParseOne("630 tvg-type=\"movie\" group-title=\"Horror\"", "https://example.invalid/film.m3u8")) == M3UMediaKind.Vod,
+    "explicit movie type classifies a VOD HLS stream");
+var episode = ParseOne("1200 tvg-type=\"series\" group-title=\"Series: Fixture\"", "https://example.invalid/episode.m3u8");
+Check(Kind(episode) == M3UMediaKind.Vod && episode.Category == "Séries", "explicit series becomes VOD with series grouping");
+Check(Kind(ParseOne("-1 group-title=\"Movies: Noir\"", "https://example.invalid/film.m3u8")) == M3UMediaKind.Vod,
+    "explicit Movies colon category recognized");
+Check(Kind(ParseOne("120.5 group-title=\"Comedy\"", "https://example.invalid/clip.webm?token=fixture")) == M3UMediaKind.Vod,
+    "finite duration, recognized genre and direct video classify VOD");
+Check(Kind(ParseOne("-1 group-title=\"Comedy\"", "https://example.invalid/clip.mp4")) == M3UMediaKind.Unknown,
+    "genre and extension alone are insufficient");
+Check(Kind(ParseOne("120 group-title=\"Comedy\"", "https://example.invalid/stream.m3u8")) == M3UMediaKind.Unknown,
+    "genre and duration alone do not classify ambiguous HLS");
+Check(Kind(ParseOne("120 group-title=\"General\"", "https://example.invalid/stream.mp4")) == M3UMediaKind.Unknown,
+    "generic finite MP4 without corroboration remains unknown");
+Check(Kind(ParseOne("120 group-title=\"General\"", "https://archive.org.evil.invalid/download/item/file.mp4")) == M3UMediaKind.Unknown,
+    "lookalike Archive host cannot confer evidence");
+Check(Kind(ParseOne("abc group-title=\"Horror\"", "https://archive.org/download/item/file.mp4")) == M3UMediaKind.Unknown,
+    "invalid duration is not evidence");
+Check(Kind(ParseOne("120 group-title=\"Live\"", "https://example.invalid/loop.mp4")) == M3UMediaKind.Live,
+    "explicit live overrides weak file evidence");
+Check(Kind(ParseOne("120 tvg-type=\"movie\" group-title=\"Live\"", "https://example.invalid/loop.mp4")) == M3UMediaKind.Unknown,
+    "conflicting explicit LIVE and VOD labels require confirmation");
+Check(Kind(ParseOne("120 tvg-type=\"movie\"", "https://example.invalid/live/u/p/1.ts")) == M3UMediaKind.Unknown,
+    "explicit movie conflicts with a live URL path");
+Check(Kind(ParseOne("120 tvg-type=\"radio\" group-title=\"Comedy\"", "https://example.invalid/audio.mp4")) == M3UMediaKind.Unknown,
+    "unhandled radio types cannot be inferred as VOD");
+var sourceLive = M3UParser.ParseRemote("#EXTM3U\n#EXTINF:-1 group-title=\"Movies\",Fixture channel\nhttps://example.invalid/channel.m3u8",
+    new Uri("https://iptv-org.github.io/iptv/categories/movies.m3u")).Single();
+Check(Kind(sourceLive) == M3UMediaKind.Live, "trusted IPTV-org movie channels remain LIVE");
+firstFilm.ManualMediaKind = M3UMediaKind.Unknown;
+Check(Kind(firstFilm) == M3UMediaKind.Unknown, "manual UNKNOWN remains authoritative");
+
 await RateLimitRegression.VerifyAsync();
