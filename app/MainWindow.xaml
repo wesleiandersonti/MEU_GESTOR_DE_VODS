@@ -476,6 +476,15 @@
                                     <DataTrigger Binding="{Binding CheckStatus}" Value="{x:Static local:ItemStatus.Error}">
                                         <Setter Property="Background" Value="#FFEBEE"/>
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding CheckStatus}" Value="{x:Static local:ItemStatus.RateLimited}">
+                                        <Setter Property="Background" Value="#FFF4CE"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding CheckStatus}" Value="{x:Static local:ItemStatus.Restricted}">
+                                        <Setter Property="Background" Value="#FCE8D5"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding CheckStatus}" Value="{x:Static local:ItemStatus.Retest}">
+                                        <Setter Property="Background" Value="#F3E8FF"/>
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGrid.RowStyle>
@@ -484,7 +493,7 @@
                             <DataGridTextColumn Header="Nome" Binding="{Binding Name}" Width="*" MinWidth="220"/>
                             <DataGridTextColumn Header="Grupo (Categoria | Subcategoria)" Binding="{Binding GroupDisplay}" Width="230"/>
                             <DataGridTextColumn Header="Tipo" Binding="{Binding MediaKindText}" Width="130" IsReadOnly="True"/>
-                            <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="90"/>
+                            <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="108" IsReadOnly="True"/>
                             <DataGridTextColumn Header="Servidor" Binding="{Binding ServerHost}" Width="150"/>
                             <DataGridTextColumn Header="Latência (ms)" Binding="{Binding ResponseTimeMs, StringFormat={}{0:F0}}" Width="95"/>
                             <DataGridTextColumn Header="Duplicado" Binding="{Binding DuplicateText}" Width="85"/>
