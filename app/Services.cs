@@ -60,6 +60,8 @@ public class M3UEntry : INotifyPropertyChanged
     public string SubCategory { get; set; } = "Geral";
     public string LogoUrl { get; set; } = string.Empty;
     public string TvgId { get; set; } = string.Empty;
+    public double? DurationSeconds { get; set; }
+    public string DeclaredMediaType { get; set; } = string.Empty;
 
     public bool IsSelected
     {
@@ -216,6 +218,13 @@ public static class M3UParser
 {
     public static List<M3UEntry> Parse(string content)
     {
+        var entries = ParseCore(content);
+        foreach (var entry in entries) M3UMediaClassifier.NormalizeImportedCategory(entry);
+        return entries;
+    }
+
+    private static List<M3UEntry> ParseCore(string content)
+    {
         var entries = new List<M3UEntry>();
         if (IsHtmlDocument(content) || IsHlsManifest(content)) return entries;
         var lines = content.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
@@ -259,6 +268,8 @@ public static class M3UParser
                 Url = line,
                 Id = string.IsNullOrWhiteSpace(tvgId) ? Guid.NewGuid().ToString("N")[..8] : tvgId,
                 TvgId = tvgId,
+                DurationSeconds = pending == null ? null : ExtractDuration(pending),
+                DeclaredMediaType = pending == null ? string.Empty : ExtractAttribute(pending, "tvg-type") ?? string.Empty,
                 Name = name,
                 GroupTitle = groupDisplay,
                 Category = category,
@@ -303,7 +314,7 @@ public static class M3UParser
             } };
         }
 
-        var entries = Parse(content);
+        var entries = ParseCore(content);
         if (entries.Count == 0)
             throw new InvalidDataException("A resposta nao contem links M3U validos. A lista atual foi preservada.");
 
@@ -323,6 +334,7 @@ public static class M3UParser
                 entry.GroupTitle = "Canais | " + original;
             }
         }
+        foreach (var entry in entries) M3UMediaClassifier.NormalizeImportedCategory(entry);
         return entries;
     }
 
@@ -364,23 +376,38 @@ public static class M3UParser
         return (value, "Geral", $"{value} | Geral");
     }
 
-    private static string? ExtractAttribute(string line, string attribute)
-    {
-        var pattern = $"{attribute}=\"([^\"]*)\"";
-        var match = Regex.Match(line, pattern, RegexOptions.IgnoreCase);
-        return match.Success ? match.Groups[1].Value : null;
-    }
-
-    private static string? ExtractName(string line)
+    private static int MetadataEnd(string line)
     {
         bool quoted = false;
         for (var i = 0; i < line.Length; i++)
         {
             if (line[i] == '"') quoted = !quoted;
-            else if (line[i] == ',' && !quoted && i + 1 < line.Length)
-                return line[(i + 1)..].Trim();
+            else if (line[i] == ',' && !quoted) return i;
         }
+        return line.Length;
+    }
+
+    private static string? ExtractAttribute(string line, string attribute)
+    {
+        var header = line[..MetadataEnd(line)];
+        foreach (Match match in Regex.Matches(header, @"(?:^|\s)([\w-]+)\s*=\s*""([^""]*)"""))
+            if (string.Equals(match.Groups[1].Value, attribute, StringComparison.OrdinalIgnoreCase))
+                return match.Groups[2].Value;
         return null;
+    }
+
+    private static double? ExtractDuration(string line)
+    {
+        var match = Regex.Match(line, @"^#EXTINF:\s*([-+]?\d+(?:\.\d+)?)(?=\s|,|$)", RegexOptions.IgnoreCase);
+        return match.Success && double.TryParse(match.Groups[1].Value,
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+            out var duration) && double.IsFinite(duration) ? duration : null;
+    }
+
+    private static string? ExtractName(string line)
+    {
+        var comma = MetadataEnd(line);
+        return comma + 1 < line.Length ? line[(comma + 1)..].Trim() : null;
     }
 }
 
@@ -388,47 +415,132 @@ public enum M3UMediaKind { Unknown, Live, Vod }
 
 public static class M3UMediaClassifier
 {
+    private const string Unclassified = "Não classificado";
     private static readonly HashSet<string> LiveLabels = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Canais", "24 Horas", "Ao Vivo", "Live", "Live TV", "TV ao vivo", "Channels"
+        "Canais", "Canal", "24 Horas", "Ao Vivo", "Live", "Live TV", "Live-TV", "TV ao vivo",
+        "Channel", "Channels", "Linear"
     };
     private static readonly HashSet<string> VodLabels = new(StringComparer.OrdinalIgnoreCase)
     {
-        "VOD", "Filmes", "Movies", "Movie", "Series", "Séries", "Novelas", "TV Shows"
+        "VOD", "Filmes", "Filme", "Film", "Films", "Movies", "Movie", "Series", "Séries",
+        "Série", "Serie", "Episode", "Episódio", "Novelas", "TV Shows", "On Demand", "On-Demand"
     };
+    private static readonly HashSet<string> SeriesLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Series", "Séries", "Série", "Serie", "Episode", "Episódio", "Novelas", "TV Shows"
+    };
+    private static readonly HashSet<string> FilmGenres = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Horror", "Terror", "Adventure", "Aventura", "Mystery", "Mistério", "Animation", "Animação",
+        "Sci-Fi", "Science Fiction", "Ficção Científica", "Comedy", "Comédia", "Noir", "Drama",
+        "Action", "Ação", "Romance", "Documentary", "Documentário", "Western", "Faroeste", "Thriller",
+        "Suspense", "Fantasy", "Fantasia"
+    };
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".webm", ".ogv", ".mkv", ".mov", ".m4v", ".avi", ".mpg", ".mpeg"
+    };
+
+    private static string Label(string value) => value.Split(':', 2)[0].Trim();
+
+    private static string[] Labels(M3UEntry entry) =>
+        (entry.Category + "|" + entry.SubCategory).Split('|', '>');
 
     public static M3UMediaKind Classify(M3UEntry entry)
     {
         // Unknown can also be an explicit choice; null alone means automatic.
         if (entry.ManualMediaKind.HasValue) return entry.ManualMediaKind.Value;
-        bool live = false, vod = false;
-        foreach (var part in (entry.Category + "|" + entry.SubCategory).Split('|', '>'))
+        if (string.Equals(entry.Category, Unclassified, StringComparison.OrdinalIgnoreCase))
+            return M3UMediaKind.Unknown;
+
+        string declared = entry.DeclaredMediaType.Trim();
+        bool live = LiveLabels.Contains(declared), vod = VodLabels.Contains(declared);
+        bool unsupportedType = declared.Length > 0 && !live && !vod;
+        string[] labels = Labels(entry);
+        // Canais is canonical; its subcategory can describe the programming genre "Movies".
+        bool canonicalLive = string.Equals(entry.Category, "Canais", StringComparison.OrdinalIgnoreCase);
+        foreach (var part in labels)
         {
-            var label = part.Trim();
+            var label = Label(part);
             live |= LiveLabels.Contains(label);
-            vod |= VodLabels.Contains(label);
+            vod |= !canonicalLive && VodLabels.Contains(label);
         }
-
-        // The canonical category set by a trusted live catalog is explicit.
-        if (string.Equals(entry.Category, "Canais", StringComparison.OrdinalIgnoreCase))
-            return M3UMediaKind.Live;
-
-        if (Uri.TryCreate(entry.Url, UriKind.Absolute, out var uri))
+        Uri.TryCreate(entry.Url, UriKind.Absolute, out var uri);
+        if (uri != null)
         {
-            foreach (var segment in uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Take(1))
-            {
-                live |= segment.Equals("live", StringComparison.OrdinalIgnoreCase) ||
-                        segment.Equals("channel", StringComparison.OrdinalIgnoreCase) ||
-                        segment.Equals("channels", StringComparison.OrdinalIgnoreCase);
-                vod |= segment.Equals("movie", StringComparison.OrdinalIgnoreCase) ||
-                       segment.Equals("movies", StringComparison.OrdinalIgnoreCase) ||
-                       segment.Equals("series", StringComparison.OrdinalIgnoreCase) ||
-                       segment.Equals("vod", StringComparison.OrdinalIgnoreCase);
-            }
+            var segment = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            live |= segment is not null && LiveLabels.Contains(segment);
+            vod |= segment is not null && VodLabels.Contains(segment);
         }
 
-        if (live == vod) return M3UMediaKind.Unknown;
-        return live ? M3UMediaKind.Live : M3UMediaKind.Vod;
+        if (live && vod) return M3UMediaKind.Unknown;
+        if (unsupportedType) return M3UMediaKind.Unknown;
+        if (live) return M3UMediaKind.Live;
+        if (vod) return M3UMediaKind.Vod;
+
+        // A finite duration alone is not enough, nor is a generic file extension.
+        if (entry.DurationSeconds is double duration && double.IsFinite(duration) && duration > 0 &&
+            uri != null && uri.Scheme is ("http" or "https") &&
+            VideoExtensions.Contains(Path.GetExtension(uri.AbsolutePath)))
+        {
+            var parts = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            bool archiveDownload = uri.Scheme == "https" &&
+                string.Equals(uri.Host, "archive.org", StringComparison.OrdinalIgnoreCase) &&
+                parts.Length >= 3 && string.Equals(parts[0], "download", StringComparison.OrdinalIgnoreCase);
+            if (archiveDownload || labels.Any(part => FilmGenres.Contains(Label(part))))
+                return M3UMediaKind.Vod;
+        }
+        return M3UMediaKind.Unknown;
+    }
+
+    // Store the import decision in the existing category fields, so SQLite and
+    // legacy M3U exports need no migration. The original URL is never modified.
+    public static void NormalizeImportedCategory(M3UEntry entry)
+    {
+        var kind = Classify(entry);
+        if (kind == M3UMediaKind.Unknown)
+        {
+            // A later load without tvg-type must not turn a conflict into approval.
+            if (!string.IsNullOrWhiteSpace(entry.DeclaredMediaType))
+                PrefixCategory(entry, Unclassified);
+            return;
+        }
+
+        if (kind == M3UMediaKind.Live)
+        {
+            if (!LiveLabels.Contains(entry.Category)) PrefixCategory(entry, "Canais");
+            return;
+        }
+
+        if (SeriesLabels.Contains(entry.DeclaredMediaType.Trim()) ||
+            SeriesLabels.Contains(Label(entry.Category)))
+        {
+            PrefixCategory(entry, "Séries");
+        }
+        else if (!VodLabels.Contains(entry.Category))
+        {
+            PrefixCategory(entry, "VOD");
+        }
+    }
+
+    private static void PrefixCategory(M3UEntry entry, string category)
+    {
+        if (string.Equals(entry.Category, category, StringComparison.OrdinalIgnoreCase)) return;
+        string original = entry.Category;
+        string sub = entry.SubCategory;
+        if (string.Equals(Label(original), category, StringComparison.OrdinalIgnoreCase) ||
+            (category == "Séries" && SeriesLabels.Contains(Label(original))))
+        {
+            int separator = original.IndexOf(':');
+            original = separator >= 0 ? original[(separator + 1)..].Trim() : "";
+        }
+        if (string.Equals(original, "Sem Categoria", StringComparison.OrdinalIgnoreCase)) original = "";
+        if (string.Equals(sub, "Geral", StringComparison.OrdinalIgnoreCase)) sub = "";
+        string combined = string.Join(" | ", new[] { original, sub }.Where(v => !string.IsNullOrWhiteSpace(v)));
+        entry.Category = category;
+        entry.SubCategory = combined.Length == 0 ? "Geral" : combined;
+        entry.GroupTitle = entry.Category + " | " + entry.SubCategory;
     }
 }
 
