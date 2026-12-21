@@ -391,7 +391,15 @@
                                                Visibility="{Binding LocalFilePath, Converter={StaticResource StringNullOrEmptyToVisibilityConverter}}"/>
                                 </Grid>
                             </Border>
-                            <Button Grid.Column="3" Content="Analisar lista local" Click="LoadLocalFile_Click" Padding="15,5" Margin="5,0,0,0" Background="#4CAF50" Foreground="White" FontWeight="Bold" ToolTip="Lê e processa a playlist local selecionada"/>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="5,0,0,0">
+                                <TextBlock Text="Tipo:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <ComboBox x:Name="LocalPlaylistTypeComboBox" SelectedIndex="0" MinWidth="128" Padding="4"
+                                    ToolTip="Automático: usa evidências de cada link. Canais LIVE: confirme apenas listas exclusivamente ao vivo; conflitos ficam não classificados.">
+                                    <ComboBoxItem Content="Automático"/>
+                                    <ComboBoxItem Content="Canais LIVE"/>
+                                </ComboBox>
+                            <Button Content="Analisar lista local" Click="LoadLocalFile_Click" Padding="15,5" Margin="5,0,0,0" Background="#4CAF50" Foreground="White" FontWeight="Bold" ToolTip="Lê e processa a playlist local selecionada"/>
+                            </StackPanel>
                         </Grid>
 
                         <!-- Filter -->
@@ -530,6 +538,7 @@
                         <Button Content="Classificar Selecionados" Click="ClassifySelected_Click" Margin="8,0,0,0" Padding="10,5" ToolTip="Confirma LIVE ou VOD, sem alterar o resultado do checker; vale para os itens marcados e visíveis nesta lista"/>
                         <Button Content="Enviar para CentralHub" Click="SendCentralHubCatalog_Click" Margin="8,0,0,0" Padding="10,5" Background="#245B88" Foreground="White" ToolTip="Envia somente os links marcados e visíveis, após confirmação"/>
                         <Button Content="Remover OFFLINE" Click="RemoveCheckedOffline_Click" Margin="8,0,0,0" Padding="10,5" Background="#B93E39" Foreground="White" ToolTip="Remove da lista atual somente os links testados e reprovados; preserva o banco e o histórico"/>
+                        <Button Content="Reproduzir no VLC" Click="PlaySelectedInVlc_Click" Margin="8,0,0,0" Padding="10,5" Background="#D97812" Foreground="White" ToolTip="Abre os links marcados e visíveis no VLC instalado; não altera o checker nem baixa os vídeos"/>
                     </WrapPanel>
                         <ProgressBar x:Name="CatalogSendProgress" Visibility="Collapsed" Minimum="0" Height="12" Margin="0,6,0,0" Foreground="#245B88"/>
                         <TextBlock x:Name="CatalogSendInfo" Visibility="Collapsed" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11"/>
