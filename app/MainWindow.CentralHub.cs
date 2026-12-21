@@ -26,8 +26,8 @@ public partial class MainWindow
         var address = new Wpf.TextBox { Margin = new Thickness(0, 5, 0, 12) };
         var password = new Wpf.PasswordBox { Margin = new Thickness(0, 5, 0, 12), MaxLength = 64 };
         var status = new Wpf.TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
-        var save = new Wpf.Button { Content = "Verificar e salvar", Padding = new Thickness(10, 5), Margin = new Thickness(0, 0, 0, 5) };
-        var import = new Wpf.Button { Content = "Importar conexão já homologada", Padding = new Thickness(10, 5) };
+        var save = new Wpf.Button { Content = "Verificar e salvar", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 0, 5) };
+        var import = new Wpf.Button { Content = "Importar conexão já homologada", Padding = new Thickness(10, 5, 10, 5) };
         CatalogConnection? saved = null;
         try
         {
