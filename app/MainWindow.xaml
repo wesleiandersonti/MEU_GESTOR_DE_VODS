@@ -538,7 +538,7 @@
                         <Button Content="Classificar Selecionados" Click="ClassifySelected_Click" Margin="8,0,0,0" Padding="10,5" ToolTip="Confirma LIVE ou VOD, sem alterar o resultado do checker; vale para os itens marcados e visíveis nesta lista"/>
                         <Button Content="Enviar para CentralHub" Click="SendCentralHubCatalog_Click" Margin="8,0,0,0" Padding="10,5" Background="#245B88" Foreground="White" ToolTip="Envia somente os links marcados e visíveis, após confirmação"/>
                         <Button Content="Remover OFFLINE" Click="RemoveCheckedOffline_Click" Margin="8,0,0,0" Padding="10,5" Background="#B93E39" Foreground="White" ToolTip="Remove da lista atual somente os links testados e reprovados; preserva o banco e o histórico"/>
-                        <Button Content="Reproduzir no VLC" Click="PlaySelectedInVlc_Click" Margin="8,0,0,0" Padding="10,5" Background="#D97812" Foreground="White" ToolTip="Abre os links marcados e visíveis no VLC instalado; não altera o checker nem baixa os vídeos"/>
+                        <Button Content="Reproduzir no VLC" Click="PlayMarkedInVlc_Click" Margin="8,0,0,0" Padding="10,5" Background="#D97812" Foreground="White" ToolTip="Abre os links marcados e visíveis no VLC instalado; não altera o checker nem baixa os vídeos"/>
                     </WrapPanel>
                         <ProgressBar x:Name="CatalogSendProgress" Visibility="Collapsed" Minimum="0" Height="12" Margin="0,6,0,0" Foreground="#245B88"/>
                         <TextBlock x:Name="CatalogSendInfo" Visibility="Collapsed" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11"/>
