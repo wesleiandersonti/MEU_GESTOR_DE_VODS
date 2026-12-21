@@ -1,0 +1,34 @@
+name: MGV Windows validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['release/v1.0.78-centralhub']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-validation:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build and run isolated protocol and parser tests
+        run: dotnet run --project tests/mgv-probe/Mgv.Probe.csproj -c Release
+      - name: Build Windows application
+        run: dotnet build app/MeuGestorVODs.csproj -c Release
+      - name: Build portable Windows candidate
+        shell: pwsh
+        run: dotnet publish app/MeuGestorVODs.csproj -c Release -r win-x64 --self-contained -o "$env:RUNNER_TEMP/mgv-candidate"
+      - name: Upload candidate for manual Windows testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeuGestorVODs-Windows-Candidate
+          path: ${{ runner.temp }}/mgv-candidate/
+          retention-days: 7

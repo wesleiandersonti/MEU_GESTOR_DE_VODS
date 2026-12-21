@@ -161,6 +161,7 @@ namespace MeuGestorVODs
         public MainWindow()
         {
             _vm = new MainViewModel { GetVersion = GetCurrentAppVersion };
+            _vm.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName ?? string.Empty);
             InitializeComponent();
             DataContext = this;
             _m3uService = new M3UService();
@@ -731,7 +732,7 @@ namespace MeuGestorVODs
 
                 BuildGroupIndex(_allEntries);
 
-                var (newVod, newLive) = await PersistLinkDatabasesAsync(entries);
+                var (newVod, newLive, newUnknown) = await PersistLinkDatabasesAsync(entries);
                 
                 // Salvar URL no histórico
                 if (_databaseService != null)
@@ -753,7 +754,7 @@ namespace MeuGestorVODs
                     dbCount = await _databaseService.Entries.GetCountAsync();
                     urlCount = (await _databaseService.M3uUrls.GetAllAsync()).Count;
                 }
-                StatusMessage = $"Carregados {entries.Count} itens | SQLite: +{newVod} VOD, +{newLive} canais | Total no banco: {dbCount} | URLs: {urlCount}";
+                StatusMessage = $"Carregados {entries.Count} itens | SQLite: +{newVod} VOD, +{newLive} canais, +{newUnknown} não classificados | Total: {dbCount}";
             }
             catch (Exception ex)
             {
@@ -3574,6 +3575,7 @@ namespace MeuGestorVODs
 
         private void MainWindow_Closing(object? sender, CancelEventArgs e)
         {
+            if (!CanCloseCatalogSync()) { e.Cancel = true; return; }
             CleanupAllEmbeddedProcesses();
 
             _linkCheckTimer.Stop();
@@ -4111,14 +4113,23 @@ namespace MeuGestorVODs
             }
 
             var selectedLive = selected.Where(IsLiveEntry).ToList();
-            var selectedVod = selected.Where(x => !IsLiveEntry(x)).ToList();
+            var selectedVod = selected.Where(IsVodEntry).ToList();
+            var unknown = selected.Where(x => !IsLiveEntry(x) && !IsVodEntry(x)).ToList();
+            if (unknown.Count > 0)
+            {
+                var confirmation = System.Windows.MessageBox.Show(
+                    $"{unknown.Count} item(ns) sem classificação segura.\n\nConfirmar o download desses itens como VOD apenas nesta operação?\nUm link ao vivo pode não terminar de baixar.\n\nSim: incluir. Não: ignorar os não classificados. Cancelar: interromper.",
+                    "Itens não classificados", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (confirmation == MessageBoxResult.Cancel) return;
+                if (confirmation == MessageBoxResult.Yes) selectedVod.AddRange(unknown);
+            }
             var addedLiveBySelection = await RegisterSelectedLiveChannelsAsync(selectedLive);
 
             if (!selectedVod.Any())
             {
-                StatusMessage = $"Nenhum VOD selecionado para download. Canais ao vivo ignorados: {selectedLive.Count}. Salvos na lista de canais: {addedLiveBySelection}.";
+                StatusMessage = $"Nenhum VOD confirmado para download. Canais ao vivo: {selectedLive.Count}. Não classificados: {unknown.Count}. Salvos na lista de canais: {addedLiveBySelection}.";
                 System.Windows.MessageBox.Show(
-                    "Os itens selecionados parecem ser canais ao vivo e nao sao baixados para arquivo.\n\nUse:\n- Baixar txt Canais\n- Reproducao via VLC",
+                    "Nenhum VOD foi confirmado para download. Canais ao vivo podem ser exportados em Baixar txt Canais; itens não classificados continuam preservados.",
                     "Download de canais ao vivo",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
@@ -4655,11 +4666,18 @@ namespace MeuGestorVODs
 
         private List<M3UEntry> ParseLocalPlaylistContent(string content, string filePath)
         {
+            if (M3UParser.IsHtmlDocument(content))
+                return new List<M3UEntry>();
+
             var parsed = _m3uService.ParseFromString(content);
             if (parsed.Count > 0)
             {
                 return parsed;
             }
+
+            var extension = Path.GetExtension(filePath);
+            if (extension.Equals(".m3u", StringComparison.OrdinalIgnoreCase) || extension.Equals(".m3u8", StringComparison.OrdinalIgnoreCase))
+                return parsed;
 
             var urls = Regex.Matches(content, "https?://[^\\s\\\"'<>]+", RegexOptions.IgnoreCase)
                 .Select(x => x.Value.Trim())
@@ -4766,7 +4784,7 @@ namespace MeuGestorVODs
 
                 BuildGroupIndex(_allEntries);
 
-                var (newVod, newLive) = await PersistLinkDatabasesAsync(entries);
+                var (newVod, newLive, newUnknown) = await PersistLinkDatabasesAsync(entries);
 
                 ApplyFilter();
                 
@@ -4778,7 +4796,7 @@ namespace MeuGestorVODs
                     dbCount = await _databaseService.Entries.GetCountAsync();
                     urlCount = (await _databaseService.M3uUrls.GetAllAsync()).Count;
                 }
-                StatusMessage = $"Carregados {entries.Count} itens do arquivo local | SQLite: +{newVod} VOD, +{newLive} canais | Total no banco: {dbCount} | URLs: {urlCount}";
+                StatusMessage = $"Carregados {entries.Count} itens locais | SQLite: +{newVod} VOD, +{newLive} canais, +{newUnknown} não classificados | Total: {dbCount}";
             }
             catch (Exception ex)
             {
@@ -5137,7 +5155,7 @@ namespace MeuGestorVODs
             }
         }
 
-        private async Task<(int newVod, int newLive)> PersistLinkDatabasesAsync(IEnumerable<M3UEntry> entries)
+        private async Task<(int newVod, int newLive, int newUnknown)> PersistLinkDatabasesAsync(IEnumerable<M3UEntry> entries)
         {
             EnsureLinkDatabaseFiles();
 
@@ -5145,30 +5163,41 @@ namespace MeuGestorVODs
             var vodFilePath = Path.Combine(DownloadPath, VodLinksDatabaseFileName);
             var liveFilePath = Path.Combine(DownloadPath, LiveLinksDatabaseFileName);
 
-            var vodEntries = entries.Where(IsVodEntry).ToList();
-            var liveEntries = entries.Where(e => !IsVodEntry(e)).ToList();
+            var classified = entries.ToList();
+            var vodEntries = classified.Where(IsVodEntry).ToList();
+            var liveEntries = classified.Where(IsLiveEntry).ToList();
+            var unknownEntries = classified.Where(e => !IsVodEntry(e) && !IsLiveEntry(e)).ToList();
+            var unknownPath = Path.Combine(DownloadPath, "banco_nao_classificado_links.txt");
 
             var addedVodInSqlite = 0;
             var addedLiveInSqlite = 0;
+            var addedUnknownInSqlite = 0;
 
             // PASSO 1: Salvar no SQLite (banco principal)
             if (_databaseService != null)
             {
                 addedVodInSqlite = await _databaseService.Entries.AddRangeAsync(vodEntries);
                 addedLiveInSqlite = await _databaseService.Entries.AddRangeAsync(liveEntries);
+                addedUnknownInSqlite = await _databaseService.Entries.AddRangeAsync(unknownEntries);
             }
             else
             {
                 // Fallback se banco não disponível
                 addedVodInSqlite = vodEntries.Count;
                 addedLiveInSqlite = liveEntries.Count;
+                addedUnknownInSqlite = unknownEntries.Count;
             }
 
             // PASSO 2: Sincronizar com arquivos TXT (backup)
             _ = MergeEntriesIntoDatabase(vodFilePath, vodEntries);
             _ = MergeEntriesIntoDatabase(liveFilePath, liveEntries);
+            if (unknownEntries.Count > 0)
+            {
+                if (!File.Exists(unknownPath)) File.WriteAllLines(unknownPath, new[] { "#EXTM3U", "# Links sem classificação segura" });
+                _ = MergeEntriesIntoDatabase(unknownPath, unknownEntries);
+            }
 
-            return (addedVodInSqlite, addedLiveInSqlite);
+            return (addedVodInSqlite, addedLiveInSqlite, addedUnknownInSqlite);
         }
 
         private async Task<int> RegisterSelectedLiveChannelsAsync(IEnumerable<M3UEntry> liveEntries)
@@ -5335,25 +5364,12 @@ namespace MeuGestorVODs
 
         private bool IsVodEntry(M3UEntry entry)
         {
-            return !IsLiveEntry(entry);
+            return M3UMediaClassifier.Classify(entry) == M3UMediaKind.Vod;
         }
 
         private bool IsLiveEntry(M3UEntry entry)
         {
-            var category = (entry.Category ?? string.Empty).Trim();
-            if (LiveCategoryNames.Contains(category))
-            {
-                return true;
-            }
-
-            // Fallback apenas quando a categoria vier vazia.
-            if (string.IsNullOrWhiteSpace(category))
-            {
-                var resolvedCategory = ResolveCategory(entry);
-                return LiveCategoryNames.Contains(resolvedCategory);
-            }
-
-            return false;
+            return M3UMediaClassifier.Classify(entry) == M3UMediaKind.Live;
         }
 
         private void EnsureAndLoadDownloadStructure()
@@ -5576,7 +5592,7 @@ namespace MeuGestorVODs
             if (_databaseService != null)
             {
                 var allEntries = await _databaseService.Entries.GetAllAsync();
-                return allEntries.Where(e => isVod ? IsVodEntry(e) : !IsVodEntry(e)).ToList();
+                return allEntries.Where(e => isVod ? IsVodEntry(e) : IsLiveEntry(e)).ToList();
             }
 
             var legacyPath = Path.Combine(DownloadPath, isVod ? VodLinksDatabaseFileName : LiveLinksDatabaseFileName);

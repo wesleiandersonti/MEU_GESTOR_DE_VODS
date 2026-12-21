@@ -179,6 +179,7 @@
                             <MenuItem Header="7 drm-player" Click="MainMenuDrmPlayer_Click"/>
                             <MenuItem Header="8 bot-iptv" Click="MainMenuBotIptv_Click"/>
                             <MenuItem Header="9 Puxador Lista BR (Abertos)" Click="MainMenuBrazilOpenListPuller_Click"/>
+                            <MenuItem Header="10 CentralHub" Click="MainMenuCentralHub_Click"/>
                             <Separator/>
                             <MenuItem Header="Nova Janela" Click="NewWindow_Click"/>
                         </ContextMenu>
@@ -482,6 +483,7 @@
                             <DataGridCheckBoxColumn Header="" Binding="{Binding IsSelected, Mode=TwoWay}" Width="30"/>
                             <DataGridTextColumn Header="Nome" Binding="{Binding Name}" Width="*" MinWidth="220"/>
                             <DataGridTextColumn Header="Grupo (Categoria | Subcategoria)" Binding="{Binding GroupDisplay}" Width="230"/>
+                            <DataGridTextColumn Header="Tipo" Binding="{Binding MediaKindText}" Width="120"/>
                             <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="90"/>
                             <DataGridTextColumn Header="Servidor" Binding="{Binding ServerHost}" Width="150"/>
                             <DataGridTextColumn Header="Latência (ms)" Binding="{Binding ResponseTimeMs, StringFormat={}{0:F0}}" Width="95"/>
@@ -512,10 +514,15 @@
                         </Grid>
                     </Border>
 
-                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="10">
+                    <StackPanel Grid.Row="3" Margin="10"><WrapPanel Orientation="Horizontal">
                         <Button Content="Selecionar Todos" Click="SelectAll_Click" Padding="10,5" Margin="0,0,5,0" ToolTip="Marca todos os itens listados para download"/>
                         <Button Content="Desmarcar Todos" Click="DeselectAll_Click" Padding="10,5" Margin="0,0,20,0" ToolTip="Remove a seleção de todos os itens"/>
                         <Button Content="{Binding DownloadActionButtonText}" Click="DownloadSelected_Click" Padding="15,5" Background="#4CAF50" Foreground="White" ToolTip="Inicia, pausa ou retoma os downloads selecionados"/>
+                        <Button Content="Enviar para CentralHub" Click="SendCentralHubCatalog_Click" Margin="8,0,0,0" Padding="10,5" Background="#245B88" Foreground="White" ToolTip="Envia somente os links marcados e visíveis, após confirmação"/>
+                        <Button Content="Remover OFFLINE" Click="RemoveCheckedOffline_Click" Margin="8,0,0,0" Padding="10,5" Background="#B93E39" Foreground="White" ToolTip="Remove da lista atual somente os links testados e reprovados; preserva o banco e o histórico"/>
+                    </WrapPanel>
+                        <ProgressBar x:Name="CatalogSendProgress" Visibility="Collapsed" Minimum="0" Height="12" Margin="0,6,0,0" Foreground="#245B88"/>
+                        <TextBlock x:Name="CatalogSendInfo" Visibility="Collapsed" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11"/>
                     </StackPanel>
                 </Grid>
             </Border>
