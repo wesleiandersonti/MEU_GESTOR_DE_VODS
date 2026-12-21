@@ -185,3 +185,46 @@ var archivedReload = M3UParser.Parse("#EXTM3U\n#EXTINF:-1 group-title=\"VOD | Ho
 Check(Kind(archivedReload) == M3UMediaKind.Vod && archivedReload.SubCategory == "Horror",
     "legacy M3U export/reimport preserves type and genre");
 await RateLimitRegression.VerifyAsync();
+
+// VLC launch contract: no real process or network access during automated tests.
+var vlcType = typeof(M3UEntry).Assembly.GetType("MeuGestorVODs.VlcPlayback");
+Check(vlcType != null, "VLC playback service is available");
+var vlcBuilder = vlcType!.GetMethod("BuildStartInfo", new[] { typeof(string), typeof(IEnumerable<M3UEntry>) });
+Check(vlcBuilder != null, "VLC launch plan builder is available");
+const string fixtureVlc = @"C:\Program Files\VideoLAN\VLC\vlc.exe";
+System.Diagnostics.ProcessStartInfo BuildVlc(IEnumerable<M3UEntry> entries, string exe = fixtureVlc)
+{
+    try { return (System.Diagnostics.ProcessStartInfo)vlcBuilder!.Invoke(null, new object[] { exe, entries })!; }
+    catch (System.Reflection.TargetInvocationException e) when (e.InnerException is InvalidOperationException invalid) { throw invalid; }
+}
+bool RejectVlc(IEnumerable<M3UEntry> entries, string exe = fixtureVlc)
+{
+    try { _ = BuildVlc(entries, exe); return false; }
+    catch (InvalidOperationException) { return true; }
+}
+var vlcPending = new M3UEntry { IsSelected = true, Url = "https://example.invalid/film%20one.mp4?token=Fixture%2F&x=1", CheckStatus = ItemStatus.Retest };
+var vlcOnline = new M3UEntry { IsSelected = true, Url = "https://example.invalid/channel.m3u8", CheckStatus = ItemStatus.Ok };
+var vlcUnmarked = new M3UEntry { IsSelected = false, Url = "https://example.invalid/unselected.mp4" };
+var vlcPlan = BuildVlc(new[] { vlcPending, vlcUnmarked, vlcOnline, vlcPending });
+Check(vlcPlan.FileName == fixtureVlc && !vlcPlan.UseShellExecute && vlcPlan.Arguments.Length == 0,
+    "VLC uses absolute executable and individual process arguments, not a shell");
+Check(vlcPlan.ArgumentList.SequenceEqual(new[] { "--no-one-instance", "--no-qt-recentplay", vlcPending.Url, vlcOnline.Url }),
+    "VLC receives marked URLs in order, exactly once, including pending links");
+Check(vlcPending.CheckStatus == ItemStatus.Retest && vlcOnline.CheckStatus == ItemStatus.Ok && vlcPending.LastCheckedAt == null,
+    "VLC playback preparation does not change checker state");
+Check(RejectVlc(new[] { vlcUnmarked }), "VLC refuses an empty marked selection");
+foreach (var unsafeUrl in new[] { "--sout=file", ":sout=file", "vlc://quit", "file:///C:/Windows/system.ini",
+    "https://example.invalid/x\n:sout=file", "https://example.invalid/x\r\n#EXTVLCOPT:sout=file", "https://example.invalid/x\0y",
+    "https://example.invalid/\" --sout=file" })
+{
+    Check(RejectVlc(new[] { vlcOnline, new M3UEntry { IsSelected = true, Url = unsafeUrl } }),
+        "VLC rejects selected non-media options, local files and injected URL syntax");
+}
+Check(RejectVlc(new[] { vlcOnline }, "vlc.exe"), "VLC rejects relative executable lookup");
+Check(RejectVlc(new[] { vlcOnline }, @"C:\Windows\notepad.exe"), "VLC refuses other executable names");
+var veryLong = new M3UEntry { IsSelected = true, Url = "https://example.invalid/" + new string('a', 30000) };
+Check(RejectVlc(new[] { veryLong }), "VLC safely rejects an oversized command without partial playback");
+var vlc29 = Enumerable.Range(1,29).Select(i => new M3UEntry {
+    IsSelected = true, Url = "https://example.invalid/film" + i + ".mp4"
+}).ToArray();
+Check(BuildVlc(vlc29).ArgumentList.Count == 31, "VLC receives all 29 marked films in one playlist launch");
