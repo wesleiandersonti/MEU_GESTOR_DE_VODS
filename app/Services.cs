@@ -14,7 +14,10 @@ public enum ItemStatus
 {
     Checking,
     Ok,
-    Error
+    Error,
+    RateLimited,
+    Restricted,
+    Retest
 }
 
 public enum ServerQuality
@@ -156,6 +159,9 @@ public class M3UEntry : INotifyPropertyChanged
         ItemStatus.Checking => "CHECKING",
         ItemStatus.Ok => "ONLINE",
         ItemStatus.Error => "OFFLINE",
+        ItemStatus.RateLimited => "LIMITADO",
+        ItemStatus.Restricted => "RESTRITO",
+        ItemStatus.Retest => "RETESTAR",
         _ => "-"
     };
 
@@ -572,82 +578,43 @@ public class DownloadService : IDisposable
 
 public class LinkCheckResult
 {
-    public bool IsOnline { get; set; }
+    public ItemStatus Status { get; set; } = ItemStatus.Retest;
+    public bool IsOnline => Status == ItemStatus.Ok;
+    public bool IsConfirmedOffline => Status == ItemStatus.Error;
     public string Details { get; set; } = string.Empty;
 }
 
 public class LinkHealthService : IDisposable
 {
-    private readonly HttpClient _httpClient;
+    private readonly StreamCheckService _checker;
+    private readonly bool _ownsChecker;
 
-    public LinkHealthService()
+    public LinkHealthService() : this(new StreamCheckService(), true) { }
+    public LinkHealthService(StreamCheckService checker) : this(checker, false) { }
+    private LinkHealthService(StreamCheckService checker, bool ownsChecker)
     {
-        var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            MaxConnectionsPerServer = 8,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(3)
-        };
-
-        _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
-        _httpClient.DefaultRequestHeaders.Add("User-Agent", "MeuGestorVODs-LinkChecker/1.0");
+        _checker = checker;
+        _ownsChecker = ownsChecker;
     }
 
     public async Task<LinkCheckResult> CheckAsync(string url)
     {
         if (string.IsNullOrWhiteSpace(url))
-        {
-            return new LinkCheckResult { IsOnline = false, Details = "URL vazia" };
-        }
-
+            return new LinkCheckResult { Details = "URL vazia" };
         if (url.StartsWith("[LOCAL]", StringComparison.OrdinalIgnoreCase))
-        {
-            return new LinkCheckResult { IsOnline = true, Details = "Arquivo local" };
-        }
-
-        var probeUrl = UrlProbeSanitizer.Sanitize(url);
-        if (string.IsNullOrWhiteSpace(probeUrl))
-        {
-            return new LinkCheckResult { IsOnline = false, Details = "URL invalida" };
-        }
-
-        if (!UrlProbeSanitizer.TryGetHttpProbeUri(probeUrl, out _, out _))
-        {
-            return new LinkCheckResult { IsOnline = false, Details = "Protocolo nao suportado" };
-        }
-
-        try
-        {
-            using var headRequest = new HttpRequestMessage(HttpMethod.Head, probeUrl);
-            using var headResponse = await _httpClient.SendAsync(headRequest, HttpCompletionOption.ResponseHeadersRead);
-            if ((int)headResponse.StatusCode < 400)
-            {
-                return new LinkCheckResult { IsOnline = true, Details = $"HEAD {(int)headResponse.StatusCode}" };
-            }
-
-            if (headResponse.StatusCode == HttpStatusCode.MethodNotAllowed ||
-                headResponse.StatusCode == HttpStatusCode.NotImplemented)
-            {
-                using var getRequest = new HttpRequestMessage(HttpMethod.Get, probeUrl);
-                using var getResponse = await _httpClient.SendAsync(getRequest, HttpCompletionOption.ResponseHeadersRead);
-                if ((int)getResponse.StatusCode < 400)
-                {
-                    return new LinkCheckResult { IsOnline = true, Details = $"GET {(int)getResponse.StatusCode}" };
-                }
-
-                return new LinkCheckResult { IsOnline = false, Details = $"GET {(int)getResponse.StatusCode}" };
-            }
-
-            return new LinkCheckResult { IsOnline = false, Details = $"HEAD {(int)headResponse.StatusCode}" };
-        }
-        catch (Exception ex)
-        {
-            return new LinkCheckResult { IsOnline = false, Details = ex.Message };
-        }
+            return new LinkCheckResult { Status = ItemStatus.Ok, Details = "Arquivo local" };
+        LinkCheckResult? check = null;
+        await _checker.AnalyzeAsync(new[] { new M3UEntry { Url = url } },
+            new StreamCheckOptions { MaxParallelism = 1, TimeoutSeconds = 12, RetryCount = 0 },
+            result => {
+                check = new LinkCheckResult { Status = result.Status, Details = result.Details };
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+        return check ?? new LinkCheckResult { Details = "Sem resultado" };
     }
 
     public void Dispose()
     {
-        _httpClient.Dispose();
+        if (_ownsChecker) _checker.Dispose();
     }
 }
