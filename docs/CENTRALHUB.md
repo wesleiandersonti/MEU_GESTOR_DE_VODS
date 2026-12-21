@@ -30,3 +30,18 @@ Valide a compilação, os testes sintéticos e a instalação Windows em um ambi
 teste antes de publicar. Não sincronize listas reais automaticamente. Os manifests
 da branch de release só devem chegar à branch consumida pelos atualizadores depois
 que o instalador correspondente existir e seu SHA-256 tiver sido registrado.
+
+## Classificação manual (v1.0.79)
+
+Para um link HLS individual que permaneça **Não classificado**, marque o item
+e use **Classificar Selecionados**. Confirme LIVE ou VOD apenas se souber qual
+tipo de conteúdo o endereço representa. Também é possível marcar explicitamente
+Não classificado ou restaurar a inferência automática. Para vários itens, a
+aplicação exige uma confirmação adicional e afeta apenas os marcados e visíveis.
+
+A classificação manual vale para a lista atualmente carregada; não altera a URL,
+o status do checker, a lista de origem ou o banco de dados. Após carregar uma nova
+lista, a inferência automática será usada novamente. O envio mantém a exigência
+de link testado ONLINE e tipo LIVE/VOD; uma classificação manual nunca torna
+um link OFFLINE, não testado ou em verificação elegível. A confirmação audiovisual
+na VM continua independente.

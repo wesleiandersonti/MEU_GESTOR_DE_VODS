@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: ['release/v1.0.78-centralhub']
+    branches: ['release/v1.0.78-centralhub', 'release/v1.0.79-classificacao']
   workflow_dispatch:
 
 permissions:

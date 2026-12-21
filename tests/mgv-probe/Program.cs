@@ -65,3 +65,44 @@ foreach (var address in new[] { "http://example.invalid", "https://user:pass@exa
     catch (CatalogSyncException) { rejected = true; }
     Check(rejected, "unsafe base rejected");
 }
+
+// Exercise the exact UI-to-CentralHub mapping, rather than a manually constructed wire fixture.
+var directHls = manifest.Single();
+var changed = new List<string?>();
+directHls.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+directHls.CheckStatus = ItemStatus.Ok;
+directHls.LastCheckedAt = DateTime.UtcNow;
+CatalogSyncPlan PlanEntry(M3UEntry entry) => CatalogSyncProtocol.PrepareMany(new[] { CatalogSyncItem.FromEntry(entry) });
+Check(PlanEntry(directHls).Total == 0, "ONLINE unknown HLS is excluded before manual classification");
+directHls.ManualMediaKind = M3UMediaKind.Live;
+var classifiedLive = PlanEntry(directHls);
+Check(classifiedLive.Total == 1 && classifiedLive.Live == 1 && directHls.MediaKindText == "LIVE (manual)",
+      "manual LIVE HLS becomes eligible");
+using (var json = JsonDocument.Parse(classifiedLive.Batches.Single().Body))
+{
+    var item = json.RootElement.GetProperty("items")[0];
+    Check(item.GetProperty("url").GetString() == original && item.GetProperty("kind").GetString() == "LIVE" &&
+          item.GetProperty("reported_status").GetString() == "ONLINE", "LIVE payload keeps original URL and checker result");
+}
+Check(changed.Contains(nameof(M3UEntry.MediaKindText)), "classification updates WPF binding");
+directHls.ManualMediaKind = M3UMediaKind.Vod;
+Check(PlanEntry(directHls).Vod == 1 && directHls.MediaKindText == "VOD (manual)", "manual VOD classification");
+directHls.CheckStatus = ItemStatus.Error;
+Check(PlanEntry(directHls).Total == 0, "manual classification cannot approve OFFLINE");
+directHls.CheckStatus = ItemStatus.Ok;
+directHls.LastCheckedAt = null;
+Check(PlanEntry(directHls).Total == 0, "manual classification cannot approve untested item");
+directHls.LastCheckedAt = DateTime.UtcNow;
+directHls.CheckStatus = ItemStatus.Checking;
+Check(PlanEntry(directHls).Total == 0, "manual classification cannot approve checking item");
+directHls.CheckStatus = ItemStatus.Ok;
+directHls.ManualMediaKind = M3UMediaKind.Unknown;
+Check(PlanEntry(directHls).Total == 0, "explicit UNKNOWN excludes ONLINE item");
+list[0].ManualMediaKind = M3UMediaKind.Unknown;
+Check(M3UMediaClassifier.Classify(list[0]) == M3UMediaKind.Unknown, "manual UNKNOWN overrides known automatic LIVE");
+list[0].ManualMediaKind = null;
+Check(M3UMediaClassifier.Classify(list[0]) == M3UMediaKind.Live, "restore automatic known LIVE");
+directHls.ManualMediaKind = null;
+Check(M3UMediaClassifier.Classify(directHls) == M3UMediaKind.Unknown, "restore automatic unknown HLS");
+Check(directHls.Url == original && directHls.CheckStatus == ItemStatus.Ok,
+      "classification does not change source URL or checker status");

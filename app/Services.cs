@@ -47,6 +47,7 @@ public class M3UEntry : INotifyPropertyChanged
     private double _responseTimeMs;
     private DateTime? _lastCheckedAt;
     private string _checkDetails = string.Empty;
+    private M3UMediaKind? _manualMediaKind;
 
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -158,10 +159,26 @@ public class M3UEntry : INotifyPropertyChanged
         _ => "-"
     };
 
+    // Explicit override is scoped to the currently loaded entry. It is not a checker result.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public M3UMediaKind? ManualMediaKind
+    {
+        get => _manualMediaKind;
+        set
+        {
+            if (value.HasValue && !Enum.IsDefined(value.Value))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (_manualMediaKind == value) return;
+            _manualMediaKind = value;
+            OnPropertyChanged(nameof(ManualMediaKind));
+            OnPropertyChanged(nameof(MediaKindText));
+        }
+    }
+
     public string MediaKindText => M3UMediaClassifier.Classify(this) switch
     {
-        M3UMediaKind.Live => "LIVE",
-        M3UMediaKind.Vod => "VOD",
+        M3UMediaKind.Live => ManualMediaKind.HasValue ? "LIVE (manual)" : "LIVE",
+        M3UMediaKind.Vod => ManualMediaKind.HasValue ? "VOD (manual)" : "VOD",
         _ => "Não classificado"
     };
     public string GroupDisplay => $"{Category} | {SubCategory}";
@@ -376,6 +393,8 @@ public static class M3UMediaClassifier
 
     public static M3UMediaKind Classify(M3UEntry entry)
     {
+        // Unknown can also be an explicit choice; null alone means automatic.
+        if (entry.ManualMediaKind.HasValue) return entry.ManualMediaKind.Value;
         bool live = false, vod = false;
         foreach (var part in (entry.Category + "|" + entry.SubCategory).Split('|', '>'))
         {

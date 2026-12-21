@@ -6,7 +6,20 @@ using System.Text.Json;
 
 namespace MeuGestorVODs;
 
-internal sealed record CatalogSyncItem(string url, string name, string category, string kind, string reported_status);
+internal sealed record CatalogSyncItem(string url, string name, string category, string kind, string reported_status)
+{
+    // This is the single entry-to-wire mapping used by both the UI and synthetic tests.
+    internal static CatalogSyncItem FromEntry(M3UEntry entry) => new(
+        entry.Url, entry.Name, entry.GroupTitle ?? "",
+        M3UMediaClassifier.Classify(entry) switch
+        {
+            M3UMediaKind.Live => "LIVE",
+            M3UMediaKind.Vod => "VOD",
+            _ => "UNKNOWN"
+        },
+        entry.LastCheckedAt == null || entry.CheckStatus == ItemStatus.Checking ? "NOT_CHECKED" :
+        entry.CheckStatus == ItemStatus.Ok ? "ONLINE" : "OFFLINE");
+}
 
 internal sealed record CatalogSyncBatch(
     string Id, byte[] Body, int Count, int Live, int Vod, int Unknown, int Duplicates);
