@@ -4671,12 +4671,12 @@ namespace MeuGestorVODs
             return trimmed;
         }
 
-        private List<M3UEntry> ParseLocalPlaylistContent(string content, string filePath)
+        private List<M3UEntry> ParseLocalPlaylistContent(string content, string filePath, bool confirmedLiveList)
         {
             if (M3UParser.IsHtmlDocument(content))
                 return new List<M3UEntry>();
 
-            var parsed = _m3uService.ParseFromString(content);
+            var parsed = _m3uService.ParseFromString(content, confirmedLiveList);
             if (parsed.Count > 0)
             {
                 return parsed;
@@ -4716,6 +4716,7 @@ namespace MeuGestorVODs
                 });
             }
 
+            foreach (var entry in result) M3UMediaClassifier.NormalizeImportedCategory(entry, confirmedLiveList);
             return result;
         }
 
@@ -4761,8 +4762,12 @@ namespace MeuGestorVODs
                 IsLoading = true;
                 StatusMessage = "Carregando arquivo local...";
                 
-                var content = await File.ReadAllTextAsync(LocalFilePath);
-                var entries = ParseLocalPlaylistContent(content, LocalFilePath);
+                var path = LocalFilePath;
+                bool confirmedLiveList = LocalPlaylistTypeComboBox.SelectedIndex == 1;
+                // Require a fresh choice per import; avoid applying the LIVE assertion to another list.
+                LocalPlaylistTypeComboBox.SelectedIndex = 0;
+                var content = await File.ReadAllTextAsync(path);
+                var entries = ParseLocalPlaylistContent(content, path, confirmedLiveList);
                 if (entries.Count == 0)
                 {
                     System.Windows.MessageBox.Show(
