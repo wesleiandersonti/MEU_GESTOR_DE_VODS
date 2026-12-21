@@ -9,6 +9,7 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <Compile Include="../../app/AnalysisServices.cs" Link="AnalysisServices.cs" />
     <Compile Include="../../app/Services.cs" Link="Services.cs" />
+    <Compile Include="../../app/VlcPlayback.cs" Link="VlcPlayback.cs" />
     <Compile Include="../../app/UrlProbeSanitizer.cs" Link="UrlProbeSanitizer.cs" />
     <Compile Include="../../app/CatalogSyncProtocol.cs" Link="CatalogSyncProtocol.cs" />
     <Compile Include="../../app/CatalogSyncClient.cs" Link="CatalogSyncClient.cs" />
